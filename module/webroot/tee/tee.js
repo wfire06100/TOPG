@@ -26,7 +26,23 @@ function init(){
   catch(e){if(!wrote&&lastSettings)applySettings(lastSettings);else{settingsLoaded=false;lastSettings=null;el('tee-source').selectedIndex=-1;guard();}throw e;}
  }
  async function act(fn){if(busy)return;busy=true;const prior=Array.from(panel.querySelectorAll('button')).map(b=>[b,b.disabled]);prior.forEach(([b])=>b.disabled=true);guard();out.textContent=t('ui_019');try{out.textContent=await fn()||t('tee_done');}catch(e){out.textContent=String(e);}finally{busy=false;prior.forEach(([b,disabled])=>b.disabled=disabled);guard();}}
- async function status(){await readSettings();return run('status');}
+ async function readRkp(){
+  const toggle=el('tee-rkp-toggle'),whitelist=el('tee-rkp-whitelist'),result=el('tee-rkp-result');
+  if(!toggle||!whitelist||!result)return;
+  const raw=await run('rkp-status');
+  let enabled='0',manufacturer='';const list=[];
+  for(const line of String(raw).split(/\r?\n/)){
+   if(line.startsWith('enabled='))enabled=line.slice(8).trim();
+   else if(line.startsWith('manufacturer='))manufacturer=line.slice(13).trim();
+   else if(line.trim())list.push(line.trim());
+  }
+  toggle.textContent=enabled==='1'?'Disable RKP spoof':'Enable RKP spoof';
+  whitelist.value=list.join('\n');
+  result.textContent=enabled==='1'
+   ?(manufacturer?('RKP manufacturer: '+manufacturer):'RKP spoof enabled; manufacturer unavailable')
+   :'RKP spoof disabled';
+ }
+ async function status(){await readSettings();await readRkp();return run('status');}
  btn.addEventListener('click',e=>{e.stopImmediatePropagation();box.querySelectorAll('.tab-content').forEach(x=>x.classList.remove('active'));nav.querySelectorAll('.tab-btn').forEach(x=>x.classList.remove('active'));panel.classList.add('active');btn.classList.add('active');const bar=el('device-savebar');if(bar)bar.style.display='none';act(status);},true);
  el('tee-refresh').onclick=()=>act(status);
  el('tee-source').addEventListener('change',()=>act(saveSettings));
@@ -38,6 +54,20 @@ function init(){
  el('tee-update').onclick=()=>act(async()=>{if(el('tee-source').value!=='auto')throw new Error('Personal keybox protected');await saveSettings();return run('update');});
  el('tee-logs').onclick=()=>act(()=>run('logs'));
  el('tee-reset').onclick=()=>{if(confirm(t('tee_reset_confirm')))act(()=>run('reset','CONFIRM'));};
+ panel.addEventListener('click',e=>{
+  const id=e.target.id;
+  if(id==='tee-rkp-toggle')act(async()=>{const r=await run('rkp-toggle');await readRkp();return r;});
+  else if(id==='tee-rkp-whitelist-load')act(async()=>{await readRkp();return t('tee_done');});
+  else if(id==='tee-rkp-whitelist-save')act(async()=>{
+   const value=el('tee-rkp-whitelist').value.replace(/\r\n/g,'\n');
+   for(const line of value.split('\n')){
+    const pkg=line.trim();
+    if(!pkg||pkg.startsWith('#'))continue;
+    if(!/^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$/.test(pkg))throw new Error(t('tee_invalid'));
+   }
+   const r=await run('rkp-whitelist',enc(value));await readRkp();return r;
+  });
+ });
  el('tee-source').selectedIndex=-1;guard();
  I18N.apply(panel);I18N.apply(nav);
 }

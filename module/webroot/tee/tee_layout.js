@@ -25,9 +25,24 @@ function mount() {
  const manual=document.createElement('div');manual.className='tee-manual';
  manual.append(field(get('tee-package'),'Package'),field(get('tee-mode'),'Auto / Generate / Hack'));
  targets.append(manual,actions(get('tee-add')),field(get('tee-target'),'target.txt'),actions(get('tee-load'),get('tee-save')));
+ const rkp=card(null,'RKP');
+ const rkpInfo=document.createElement('p');
+ rkpInfo.textContent='RKP spoof replaces the app-visible manufacturer with the RKP manufacturer. Applications in the whitelist keep their stock manufacturer; other TOPG spoofing still applies.';
+ rkpInfo.style.cssText='font-size:12px;opacity:.8;margin:8px 0';
+ const rkpToggle=document.createElement('button');
+ rkpToggle.id='tee-rkp-toggle';rkpToggle.type='button';rkpToggle.className='action-btn';
+ rkpToggle.textContent='Enable RKP spoof';
+ const rkpWhitelist=document.createElement('textarea');
+ rkpWhitelist.id='tee-rkp-whitelist';rkpWhitelist.rows=8;rkpWhitelist.spellcheck=false;
+ rkpWhitelist.setAttribute('aria-label','RKP whitelist');
+ rkpWhitelist.placeholder='com.example.app';
+ rkpWhitelist.style.cssText='width:100%;box-sizing:border-box';
+ const rkpLoad=document.createElement('button');rkpLoad.id='tee-rkp-whitelist-load';rkpLoad.type='button';rkpLoad.className='action-btn';rkpLoad.textContent='Load';
+ const rkpSave=document.createElement('button');rkpSave.id='tee-rkp-whitelist-save';rkpSave.type='button';rkpSave.className='action-btn';rkpSave.textContent='Save';
+ const rkpResult=document.createElement('p');rkpResult.id='tee-rkp-result';rkpResult.setAttribute('role','status');rkpResult.setAttribute('aria-live','polite');
+ rkp.append(rkpInfo,actions(rkpToggle),field(rkpWhitelist,'RKP whitelist'),actions(rkpLoad,rkpSave),rkpResult);
  const schedule=card('tee_schedule','Keybox update schedule');schedule.id='tee-schedule-card';schedule.hidden=true;
  const diagnostics=card('ui_tool_diag','Diagnostics');
- // Keep the reference before moving the control into a detached section.
  const reset=get('tee-reset');
  if(reset)reset.classList.add('tee-danger');
  diagnostics.append(actions(get('tee-logs'),reset));
@@ -73,7 +88,7 @@ function mount() {
    ksu.exec("sh -c 'test \"$(id -u)\" = 0 && rm -f /data/adb/COPG-VD/tee/boot_hash.bin && test ! -e /data/adb/COPG-VD/tee/boot_hash.bin'",'{}',callback);
   }catch(e){finish(false,String(e));}
  };
- root.replaceChildren(status,keybox,targets,schedule,diagnostics);
+ root.replaceChildren(status,keybox,targets,rkp,schedule,diagnostics);
  if(existingApps)appSlot.append(existingApps);
  get('tee-target').rows=8;
  function avatar(node){
@@ -113,7 +128,6 @@ function mount() {
   const selected=get('tee-app-selected');if(selected){avatar(selected.firstElementChild);for(const n of Array.from(selected.childNodes).filter(x=>x.nodeType===3)){const parts=n.textContent.split(' — ');if(parts.length===2&&parts[0]===parts[1])n.textContent=parts[0];}}
  }
  new MutationObserver(normalizeApps).observe(appSlot,{childList:true,subtree:true});
- // The generated app selector is initially inserted beside the manual package field.
  new MutationObserver(normalizeApps).observe(manual,{childList:true,subtree:true});
  normalizeApps();
  const container=get('tab-container'),nav=get('tab-tee')?.parentElement;let saved=null;
