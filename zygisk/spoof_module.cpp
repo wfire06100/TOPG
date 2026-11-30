@@ -400,6 +400,17 @@ static bool rkpWhitelisted(const std::string& proc) {
     return ctx.found;
 }
 
+// Manufacturer to apply to this process, or empty when RKP spoof is off,
+// unavailable, or the process is whitelisted. Must be called while the
+// process still has root access (zygote / preAppSpecialize).
+static std::string rkpValueFor(const std::string& proc) {
+    if (!rkpEnabled()) return std::string();
+    const std::string manufacturer = rkpManufacturer();
+    if (manufacturer.empty()) return std::string();
+    if (rkpWhitelisted(proc)) return std::string();
+    return manufacturer;
+}
+
 static bool inScope(const ScopeConfig& sc, const std::string& proc) {
     if (sc.mode == "whitelist") {
         for (const auto& e : sc.whitelist) if (procMatches(e, proc)) return true;
@@ -474,6 +485,7 @@ private:
     std::set<std::string> del_effective;
     std::string current_proc;
     std::string rkp_value;
+    std::string rkp_pending;
     time_t cfg_mtime = 0;
     bool cfg_ok = false;
     bool scoped_mode = false;
@@ -498,6 +510,28 @@ private:
             cfg_ok = true;
         }
         cfg_mtime = st.st_mtime;
+    }
+
+    // Only Build.MANUFACTURER and Build.MANUFACTURER_FOR_ATTESTATION.
+    void spoofRkpManufacturer(const std::string& value) {
+        if (trim(value).empty()) return;
+        jclass buildClass = env->FindClass("android/os/Build");
+        if (!buildClass) {
+            env->ExceptionClear();
+            return;
+        }
+        const char* names[] = {"MANUFACTURER", "MANUFACTURER_FOR_ATTESTATION"};
+        for (const char* name : names) {
+            jfieldID field = env->GetStaticFieldID(buildClass, name, "Ljava/lang/String;");
+            if (env->ExceptionCheck()) { env->ExceptionClear(); continue; }
+            if (!field) continue;
+            jstring js = env->NewStringUTF(value.c_str());
+            if (!js || env->ExceptionCheck()) { env->ExceptionClear(); continue; }
+            env->SetStaticObjectField(buildClass, field, js);
+            env->DeleteLocalRef(js);
+            if (env->ExceptionCheck()) env->ExceptionClear();
+        }
+        env->DeleteLocalRef(buildClass);
     }
 
     void spoofDevice() {
@@ -642,11 +676,7 @@ private:
             }
         }
 
-        rkp_value.clear();
-        if (rkpEnabled()) {
-            const std::string manufacturer = rkpManufacturer();
-            if (!manufacturer.empty() && !rkpWhitelisted(current_proc)) rkp_value = manufacturer;
-        }
+        rkp_value = rkp_pending;
 
         auto setStr = [this](jclass thisClass, jfieldID field, const std::string& value) {
             if (restrict_global) return;
@@ -828,6 +858,7 @@ public:
              cfg_device.size(), scope_cfg.process_overrides.size());
         scoped_mode = !(scope_cfg.mode == "global" || scope_cfg.mode.empty());
         if (!scoped_mode) {
+            rkp_pending = rkpValueFor(std::string());
             applyEngines();
             installDrmHook();
             if (!keep_resident) api->setOption(zygisk::DLCLOSE_MODULE_LIBRARY);
@@ -840,13 +871,14 @@ public:
         if (!scoped_mode) return;
         refreshEnv();
         const std::string proc = niceName(args);
+        rkp_pending = rkpValueFor(proc);
         const bool inMain = inScope(scope_cfg, proc);
         const bool inDrm  = scope_cfg.motor_drm && inDrmScope(scope_cfg, proc);
-        if (!inMain && !inDrm) {
+        if (!inMain && !inDrm && rkp_pending.empty()) {
             api->setOption(zygisk::DLCLOSE_MODULE_LIBRARY);
             return;
         }
-        reloadConfigIfChanged();
+        if (inMain || inDrm) reloadConfigIfChanged();
     }
 
     void postAppSpecialize(const zygisk::AppSpecializeArgs* args) override {
@@ -855,8 +887,9 @@ public:
         const std::string proc = niceName(args);
         const bool inMain = inScope(scope_cfg, proc);
         const bool inDrm  = scope_cfg.motor_drm && inDrmScope(scope_cfg, proc);
-        LOGV("postAppSpecialize: proc=%s inScope=%d inDrm=%d", proc.c_str(), inMain, inDrm);
+        LOGV("postAppSpecialize: proc=%s inScope=%d inDrm=%d rkp=%d", proc.c_str(), inMain, inDrm, !rkp_pending.empty());
         if (inMain) { current_proc = proc; applyEngines(); }
+        else if (!rkp_pending.empty()) spoofRkpManufacturer(rkp_pending);
         if (inDrm) installDrmHook();
         if (!keep_resident) api->setOption(zygisk::DLCLOSE_MODULE_LIBRARY);
     }
