@@ -102,83 +102,6 @@ fetch_keybox() {
  if cmp -s "$T/keybox" "$D/keybox.xml"; then echo unchanged; return; fi
  cp -p "$D/keybox.xml" "$D/keybox.previous.xml"; chmod 600 "$T/keybox"; mv "$T/keybox" "$D/keybox.xml"; echo updated
 }
-# Extract the RKP manufacturer (map[3]) from the active keybox certificate.
-# Approach follows RKP-Mfr-Auto-Match: decode each certificate, locate the RKP
-# provisioning extension OID 1.3.6.1.4.1.11129.2.1.30, then read the CBOR map
-# entry with key 3.
-parse_rkp_manufacturer() {
- awk '
- /-----BEGIN CERTIFICATE-----/{in_cert=1;buf="";next}
- /-----END CERTIFICATE-----/{if(in_cert){print buf;in_cert=0}next}
- in_cert{buf=buf $0}
- ' "$1" | while IFS= read -r b64; do
-  [ -z "$b64" ] && continue
-  res=$(printf '%s\n' "$b64" | base64 -d 2>/dev/null | od -An -tx1 -v | awk '
-   function hex2dec(h, i,c,v){v=0;for(i=1;i<=length(h);i++){c=substr(h,i,1);v=v*16+index("0123456789abcdef",c)-1}return v}
-   function read_uint(ai, n,val,k){if(ai<24)return ai;if(ai==24)n=1;else if(ai==25)n=2;else if(ai==26)n=4;else if(ai==27)n=8;else return -1;val=0;for(k=0;k<n;k++){if(pos>total)return -1;val=val*256+b[pos++]}return val}
-   function skip_cbor( ib,mt,ai,len,k){if(pos>total)return 0;ib=b[pos++];mt=int(ib/32);ai=ib%32;if(mt==0||mt==1)return (read_uint(ai)>=0);if(mt==2||mt==3){len=read_uint(ai);if(len<0)return 0;pos+=len;return (pos<=total+1)}if(mt==4){len=read_uint(ai);if(len<0)return 0;for(k=0;k<len;k++)if(!skip_cbor())return 0;return 1}if(mt==5){len=read_uint(ai);if(len<0)return 0;for(k=0;k<len;k++){if(!skip_cbor())return 0;if(!skip_cbor())return 0}return 1}if(mt==6){if(read_uint(ai)<0)return 0;return skip_cbor()}if(mt==7){if(ai<24)return 1;if(ai==24)pos+=1;else if(ai==25)pos+=2;else if(ai==26)pos+=4;else if(ai==27)pos+=8;else return 0;return (pos<=total+1)}return 0}
-   {for(i=1;i<=NF;i++)b[++total]=hex2dec(tolower($i))}
-   END{
-    split("6 10 43 6 1 4 1 214 121 2 1 30",oid," ")
-    for(i=1;i<=total-15;i++){
-     ok=1
-     for(j=1;j<=12;j++)if(b[i+j-1]!=oid[j]+0){ok=0;break}
-     if(!ok)continue
-     pos=i+12
-     if(pos+2<=total&&b[pos]==1&&b[pos+1]==1)pos+=3
-     if(pos>total||b[pos]!=4)continue
-     pos++
-     lb=b[pos++]
-     if(lb>=128)pos+=(lb-128)
-     if(pos<=total&&b[pos]==4){pos++;lb=b[pos++];if(lb>=128)pos+=(lb-128)}
-     if(pos>total)continue
-     ib=b[pos++]
-     if(int(ib/32)!=5)continue
-     pairs=read_uint(ib%32)
-     if(pairs<0)continue
-     for(p=0;p<pairs;p++){
-      if(pos>total)break
-      kib=b[pos++];kmt=int(kib/32);kai=kib%32
-      if(kmt==0){
-       key=read_uint(kai)
-       if(key==3){
-        if(pos>total)break
-        vib=b[pos++]
-        if(int(vib/32)==3){
-         vlen=read_uint(vib%32)
-         if(vlen>0&&pos+vlen-1<=total){
-          out=""
-          for(c=0;c<vlen;c++)out=out sprintf("%c",b[pos+c])
-          print "RKP:" out
-          exit 0
-         }
-        }
-        break
-       } else {
-        if(!skip_cbor())break
-       }
-      } else {
-       pos--
-       if(!skip_cbor())break
-       if(!skip_cbor())break
-      }
-     }
-    }
-   }
-  ')
-  case "$res" in
-   RKP:*) m="${res#RKP:}"; if [ -n "$m" ]; then printf '%s\n' "$m"; break; fi ;;
-  esac
- done
-}
-apply_rkp_props() {
- [ "$(cat "$D/rkp_spoof.prop" 2>/dev/null || echo 0)" = "1" ] || return 0
- [ -s "$D/rkp_manufacturer.txt" ] || return 0
- m=$(cat "$D/rkp_manufacturer.txt")
- [ -n "$m" ] || return 0
- "$M/resetprop-rs" ro.product.manufacturer "$m" || true
- "$M/resetprop-rs" ro.product.manufacturer_for_attestation "$m" || true
-}
 case "$cmd" in
 install)
  [ "${MODPATH:-}" = "${M%/tee}" ] || fail 'Invalid installation context'
@@ -213,7 +136,6 @@ boot)
  [ "$(cat "$D/boot.id" 2>/dev/null || true)" != "$bootid" ] || exit 0
  if [ -f "$D/reset.pending" ]; then backup; cp -a "$D" "$B/before-reset"; rm -rf "$D/persistent_keys"; rm -f "$D/reset.pending"; fi
  echo disable > "$D/boot_props_mode"; sync_patch
- apply_rkp_props
  chown -R 0:0 "$D"; find "$D" -type d -exec chmod 700 {} \;; find "$D" -type f -exec chmod 600 {} \;
  chcon -R u:object_r:adb_data_file:s0 "$D" || fail 'Cannot label TEE data'
  echo "$bootid" > "$D/boot.id"
@@ -242,24 +164,6 @@ boot)
   if [ "$1" = auto ]; then valid_url "$(cat "$T/endpoint")" || fail 'Invalid mirror URL'; fi
   mv "$T/endpoint" "$D/keybox.endpoint"; echo "$1" > "$D/keybox.mode" ;;
  update) fetch_keybox ;;
- rkp-status)
-  echo "enabled=$(cat "$D/rkp_spoof.prop" 2>/dev/null || echo 0)"
-  echo "manufacturer=$(cat "$D/rkp_manufacturer.txt" 2>/dev/null || true)"
-  cat "$D/rkp_whitelist.txt" 2>/dev/null || true; exit 0 ;;
- rkp-toggle)
-  current=$(cat "$D/rkp_spoof.prop" 2>/dev/null || echo 0)
-  case "$current" in 1) next=0;; *) next=1;; esac
-  printf '%s\n' "$next" > "$T/rkp"; chmod 600 "$T/rkp"; mv "$T/rkp" "$D/rkp_spoof.prop"
-  if [ "$next" = 1 ]; then
-   m=$(parse_rkp_manufacturer "$D/keybox.xml" || true)
-   if [ -n "$m" ]; then printf '%s\n' "$m" > "$T/man"; chmod 600 "$T/man"; mv "$T/man" "$D/rkp_manufacturer.txt"; fi
-  fi
-  echo "rkp=$next"; exit 0 ;;
- rkp-whitelist)
-  printf '%s' "${1:-}" | base64 -d > "$T/whitelist" || fail 'Invalid encoding'
-  [ "$(wc -c < "$T/whitelist")" -le 65536 ] || fail 'Whitelist too large'
-  awk 'BEGIN{ok=1} /^[[:space:]]*($|#)/{next} /^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$/{next} {ok=0} END{exit !ok}' "$T/whitelist" || fail 'Invalid whitelist entry'
-  chmod 600 "$T/whitelist"; mv "$T/whitelist" "$D/rkp_whitelist.txt"; echo 'Whitelist updated'; exit 0 ;;
  reset) [ "${1:-}" = CONFIRM ] || fail 'Confirmation required'; touch "$D/reset.pending"; echo 'Reset scheduled for next reboot with backup.' ;;
  *) fail 'Unknown operation' ;;
  esac ;;

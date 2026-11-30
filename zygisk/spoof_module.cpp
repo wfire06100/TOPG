@@ -16,8 +16,8 @@
  *  GitHub         : @VD171 https://github.com/VD171
  *  XDA-Developers : @VD171 https://xdaforums.com/m/vd171.4699873/
  *  XDA thread     : https://xdaforums.com/t/COPG-VD.4807698/
- *  Telegram     : @VD_Priv8 https://t.me/VD_Priv8
- *  Channel        : @Priv8_VD https://discord.com/users/1296831918989639721
+ *  Telegram       : @VD_Priv8 https://t.me/VD_Priv8
+ *  Channel        : @Priv8_VD https://t.me/Priv8_VD
  *  Discord        : @VD.Priv8 https://discord.com/users/1296831918989639721
  *  E-mail         : vd.priv8@pm.me
  * ======================================================================
@@ -52,9 +52,6 @@ static const std::string config_file = "/data/adb/COPG-VD/COPG-VD.json";
 static const std::string legacy_config = "/data/adb/COPG-VD.json";
 static const std::string rom_prop_file = "/system/build.prop";
 static const std::string force_marker = "/data/adb/COPG-VD/.force";
-static const std::string rkp_prop_file = "/data/adb/COPG-VD/tee/rkp_spoof.prop";
-static const std::string rkp_manufacturer_file = "/data/adb/COPG-VD/tee/rkp_manufacturer.txt";
-static const std::string rkp_whitelist_file = "/data/adb/COPG-VD/tee/rkp_whitelist.txt";
 
 enum class VersionPolicy { Never, Rom, Force };
 
@@ -368,49 +365,6 @@ static std::string get(const Config& c, const char* key, const std::string& fall
 static bool procMatches(const std::string& entry, const std::string& proc) {
     return proc == entry || proc.rfind(entry + ":", 0) == 0;
 }
-
-static bool rkpEnabled() {
-    std::string value;
-    if (!readFile(rkp_prop_file, value)) return false;
-    return trim(value) == "1";
-}
-
-static std::string rkpManufacturer() {
-    std::string value;
-    if (!readFile(rkp_manufacturer_file, value)) return std::string();
-    return trim(value);
-}
-
-struct RkpWhitelistCtx {
-    const std::string* proc;
-    bool found;
-};
-
-static bool rkpWhitelisted(const std::string& proc) {
-    if (proc.empty()) return false;
-    std::string text;
-    if (!readFile(rkp_whitelist_file, text)) return false;
-    RkpWhitelistCtx ctx{&proc, false};
-    forEachLine(text, [](const std::string& line, void* p) {
-        auto* c = static_cast<RkpWhitelistCtx*>(p);
-        const std::string entry = trim(line);
-        if (entry.empty() || entry[0] == '#' || c->found) return;
-        if (procMatches(entry, *c->proc)) c->found = true;
-    }, &ctx);
-    return ctx.found;
-}
-
-// Manufacturer to apply to this process, or empty when RKP spoof is off,
-// unavailable, or the process is whitelisted. Must be called while the
-// process still has root access (zygote / preAppSpecialize).
-static std::string rkpValueFor(const std::string& proc) {
-    if (!rkpEnabled()) return std::string();
-    const std::string manufacturer = rkpManufacturer();
-    if (manufacturer.empty()) return std::string();
-    if (rkpWhitelisted(proc)) return std::string();
-    return manufacturer;
-}
-
 static bool inScope(const ScopeConfig& sc, const std::string& proc) {
     if (sc.mode == "whitelist") {
         for (const auto& e : sc.whitelist) if (procMatches(e, proc)) return true;
@@ -484,8 +438,6 @@ private:
     Config cfg_effective;
     std::set<std::string> del_effective;
     std::string current_proc;
-    std::string rkp_value;
-    std::string rkp_pending;
     time_t cfg_mtime = 0;
     bool cfg_ok = false;
     bool scoped_mode = false;
@@ -510,28 +462,6 @@ private:
             cfg_ok = true;
         }
         cfg_mtime = st.st_mtime;
-    }
-
-    // Only Build.MANUFACTURER and Build.MANUFACTURER_FOR_ATTESTATION.
-    void spoofRkpManufacturer(const std::string& value) {
-        if (trim(value).empty()) return;
-        jclass buildClass = env->FindClass("android/os/Build");
-        if (!buildClass) {
-            env->ExceptionClear();
-            return;
-        }
-        const char* names[] = {"MANUFACTURER", "MANUFACTURER_FOR_ATTESTATION"};
-        for (const char* name : names) {
-            jfieldID field = env->GetStaticFieldID(buildClass, name, "Ljava/lang/String;");
-            if (env->ExceptionCheck()) { env->ExceptionClear(); continue; }
-            if (!field) continue;
-            jstring js = env->NewStringUTF(value.c_str());
-            if (!js || env->ExceptionCheck()) { env->ExceptionClear(); continue; }
-            env->SetStaticObjectField(buildClass, field, js);
-            env->DeleteLocalRef(js);
-            if (env->ExceptionCheck()) env->ExceptionClear();
-        }
-        env->DeleteLocalRef(buildClass);
     }
 
     void spoofDevice() {
@@ -676,8 +606,6 @@ private:
             }
         }
 
-        rkp_value = rkp_pending;
-
         auto setStr = [this](jclass thisClass, jfieldID field, const std::string& value) {
             if (restrict_global) return;
             if (!field || trim(value).empty()) return;
@@ -736,15 +664,13 @@ private:
         applyStr(buildClass, build_modelField, "MODEL");
         applyStr(buildClass, build_brandField, "BRAND");
         applyStr(buildClass, build_deviceField, "DEVICE");
-        if (!rkp_value.empty()) setStr(buildClass, build_manufacturerField, rkp_value);
-        else applyStr(buildClass, build_manufacturerField, "MANUFACTURER");
+        applyStr(buildClass, build_manufacturerField, "MANUFACTURER");
         applyStr(buildClass, build_fingerprintField, "FINGERPRINT");
         applyStr(buildClass, build_productField, "PRODUCT");
         applyStr(buildClass, getField(buildClass, "BRAND_FOR_ATTESTATION", "Ljava/lang/String;"), "BRAND");
         applyStr(buildClass, getField(buildClass, "DEVICE_FOR_ATTESTATION", "Ljava/lang/String;"), "DEVICE");
         applyStr(buildClass, getField(buildClass, "PRODUCT_FOR_ATTESTATION", "Ljava/lang/String;"), "PRODUCT");
-        if (!rkp_value.empty()) setStr(buildClass, getField(buildClass, "MANUFACTURER_FOR_ATTESTATION", "Ljava/lang/String;"), rkp_value);
-        else applyStr(buildClass, getField(buildClass, "MANUFACTURER_FOR_ATTESTATION", "Ljava/lang/String;"), "MANUFACTURER");
+        applyStr(buildClass, getField(buildClass, "MANUFACTURER_FOR_ATTESTATION", "Ljava/lang/String;"), "MANUFACTURER");
         applyStr(buildClass, getField(buildClass, "MODEL_FOR_ATTESTATION", "Ljava/lang/String;"), "MODEL");
         applyStr(buildClass, build_boardField, "BOARD");
         applyStr(buildClass, build_bootloaderField, "BOOTLOADER");
@@ -858,7 +784,6 @@ public:
              cfg_device.size(), scope_cfg.process_overrides.size());
         scoped_mode = !(scope_cfg.mode == "global" || scope_cfg.mode.empty());
         if (!scoped_mode) {
-            rkp_pending = rkpValueFor(std::string());
             applyEngines();
             installDrmHook();
             if (!keep_resident) api->setOption(zygisk::DLCLOSE_MODULE_LIBRARY);
@@ -871,14 +796,13 @@ public:
         if (!scoped_mode) return;
         refreshEnv();
         const std::string proc = niceName(args);
-        rkp_pending = rkpValueFor(proc);
         const bool inMain = inScope(scope_cfg, proc);
         const bool inDrm  = scope_cfg.motor_drm && inDrmScope(scope_cfg, proc);
-        if (!inMain && !inDrm && rkp_pending.empty()) {
+        if (!inMain && !inDrm) {
             api->setOption(zygisk::DLCLOSE_MODULE_LIBRARY);
             return;
         }
-        if (inMain || inDrm) reloadConfigIfChanged();
+        reloadConfigIfChanged();
     }
 
     void postAppSpecialize(const zygisk::AppSpecializeArgs* args) override {
@@ -887,9 +811,8 @@ public:
         const std::string proc = niceName(args);
         const bool inMain = inScope(scope_cfg, proc);
         const bool inDrm  = scope_cfg.motor_drm && inDrmScope(scope_cfg, proc);
-        LOGV("postAppSpecialize: proc=%s inScope=%d inDrm=%d rkp=%d", proc.c_str(), inMain, inDrm, !rkp_pending.empty());
+        LOGV("postAppSpecialize: proc=%s inScope=%d inDrm=%d", proc.c_str(), inMain, inDrm);
         if (inMain) { current_proc = proc; applyEngines(); }
-        else if (!rkp_pending.empty()) spoofRkpManufacturer(rkp_pending);
         if (inDrm) installDrmHook();
         if (!keep_resident) api->setOption(zygisk::DLCLOSE_MODULE_LIBRARY);
     }
