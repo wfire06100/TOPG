@@ -16,8 +16,8 @@
  *  GitHub         : @VD171 https://github.com/VD171
  *  XDA-Developers : @VD171 https://xdaforums.com/m/vd171.4699873/
  *  XDA thread     : https://xdaforums.com/t/COPG-VD.4807698/
- *  Telegram       : @VD_Priv8 https://t.me/VD_Priv8
- *  Channel        : @Priv8_VD https://t.me/Priv8_VD
+ *  Telegram     : @VD_Priv8 https://t.me/VD_Priv8
+ *  Channel        : @Priv8_VD https://discord.com/users/1296831918989639721
  *  Discord        : @VD.Priv8 https://discord.com/users/1296831918989639721
  *  E-mail         : vd.priv8@pm.me
  * ======================================================================
@@ -52,6 +52,9 @@ static const std::string config_file = "/data/adb/COPG-VD/COPG-VD.json";
 static const std::string legacy_config = "/data/adb/COPG-VD.json";
 static const std::string rom_prop_file = "/system/build.prop";
 static const std::string force_marker = "/data/adb/COPG-VD/.force";
+static const std::string rkp_prop_file = "/data/adb/COPG-VD/tee/rkp_spoof.prop";
+static const std::string rkp_manufacturer_file = "/data/adb/COPG-VD/tee/rkp_manufacturer.txt";
+static const std::string rkp_whitelist_file = "/data/adb/COPG-VD/tee/rkp_whitelist.txt";
 
 enum class VersionPolicy { Never, Rom, Force };
 
@@ -365,6 +368,38 @@ static std::string get(const Config& c, const char* key, const std::string& fall
 static bool procMatches(const std::string& entry, const std::string& proc) {
     return proc == entry || proc.rfind(entry + ":", 0) == 0;
 }
+
+static bool rkpEnabled() {
+    std::string value;
+    if (!readFile(rkp_prop_file, value)) return false;
+    return trim(value) == "1";
+}
+
+static std::string rkpManufacturer() {
+    std::string value;
+    if (!readFile(rkp_manufacturer_file, value)) return std::string();
+    return trim(value);
+}
+
+struct RkpWhitelistCtx {
+    const std::string* proc;
+    bool found;
+};
+
+static bool rkpWhitelisted(const std::string& proc) {
+    if (proc.empty()) return false;
+    std::string text;
+    if (!readFile(rkp_whitelist_file, text)) return false;
+    RkpWhitelistCtx ctx{&proc, false};
+    forEachLine(text, [](const std::string& line, void* p) {
+        auto* c = static_cast<RkpWhitelistCtx*>(p);
+        const std::string entry = trim(line);
+        if (entry.empty() || entry[0] == '#' || c->found) return;
+        if (procMatches(entry, *c->proc)) c->found = true;
+    }, &ctx);
+    return ctx.found;
+}
+
 static bool inScope(const ScopeConfig& sc, const std::string& proc) {
     if (sc.mode == "whitelist") {
         for (const auto& e : sc.whitelist) if (procMatches(e, proc)) return true;
@@ -438,6 +473,7 @@ private:
     Config cfg_effective;
     std::set<std::string> del_effective;
     std::string current_proc;
+    std::string rkp_value;
     time_t cfg_mtime = 0;
     bool cfg_ok = false;
     bool scoped_mode = false;
@@ -606,6 +642,12 @@ private:
             }
         }
 
+        rkp_value.clear();
+        if (rkpEnabled()) {
+            const std::string manufacturer = rkpManufacturer();
+            if (!manufacturer.empty() && !rkpWhitelisted(current_proc)) rkp_value = manufacturer;
+        }
+
         auto setStr = [this](jclass thisClass, jfieldID field, const std::string& value) {
             if (restrict_global) return;
             if (!field || trim(value).empty()) return;
@@ -664,13 +706,15 @@ private:
         applyStr(buildClass, build_modelField, "MODEL");
         applyStr(buildClass, build_brandField, "BRAND");
         applyStr(buildClass, build_deviceField, "DEVICE");
-        applyStr(buildClass, build_manufacturerField, "MANUFACTURER");
+        if (!rkp_value.empty()) setStr(buildClass, build_manufacturerField, rkp_value);
+        else applyStr(buildClass, build_manufacturerField, "MANUFACTURER");
         applyStr(buildClass, build_fingerprintField, "FINGERPRINT");
         applyStr(buildClass, build_productField, "PRODUCT");
         applyStr(buildClass, getField(buildClass, "BRAND_FOR_ATTESTATION", "Ljava/lang/String;"), "BRAND");
         applyStr(buildClass, getField(buildClass, "DEVICE_FOR_ATTESTATION", "Ljava/lang/String;"), "DEVICE");
         applyStr(buildClass, getField(buildClass, "PRODUCT_FOR_ATTESTATION", "Ljava/lang/String;"), "PRODUCT");
-        applyStr(buildClass, getField(buildClass, "MANUFACTURER_FOR_ATTESTATION", "Ljava/lang/String;"), "MANUFACTURER");
+        if (!rkp_value.empty()) setStr(buildClass, getField(buildClass, "MANUFACTURER_FOR_ATTESTATION", "Ljava/lang/String;"), rkp_value);
+        else applyStr(buildClass, getField(buildClass, "MANUFACTURER_FOR_ATTESTATION", "Ljava/lang/String;"), "MANUFACTURER");
         applyStr(buildClass, getField(buildClass, "MODEL_FOR_ATTESTATION", "Ljava/lang/String;"), "MODEL");
         applyStr(buildClass, build_boardField, "BOARD");
         applyStr(buildClass, build_bootloaderField, "BOOTLOADER");
