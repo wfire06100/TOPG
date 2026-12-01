@@ -3,8 +3,9 @@
  *
  * Adapted from the RKP matching module by Najip (GPL-3.0); licensing review pending.
  * It is a separate Zygisk module, independent from the TOPG spoofing library and from the
- * TOPG scope. Java Build fields are set in the process and the library is unloaded right
- * after postAppSpecialize, so nothing stays mapped in the application.
+ * TOPG scope. Only the applications listed in rkp_targets.txt are modified: their Java Build
+ * manufacturer fields are set to the keybox value. Every other process is left untouched.
+ * The library is unloaded right after postAppSpecialize, so nothing stays mapped.
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -19,35 +20,10 @@ namespace {
 
 constexpr const char *kEnabledPath = "/data/adb/COPG-VD/tee/rkp_spoof.prop";
 constexpr const char *kValuePath = "/data/adb/COPG-VD/tee/rkp.topg";
-constexpr const char *kRealPath = "/data/adb/COPG-VD/tee/rkp_real.prop";
-constexpr const char *kWhitelistPath = "/data/adb/COPG-VD/tee/rkp_whitelist.txt";
-constexpr const char *kRealKey = "ro.product.manufacturer";
-
-// Detector applications always see the keybox value, even when whitelisted, so that their
-// RKP checks compare consistent Build and property values.
-constexpr const char *kDetectorPackages[] = {
-    "com.eltavine.duckdetector",
-    "io.github.vvb2060.keyattestation",
-    "icu.nullptr.nativetest",
-    "com.reveny.nativecheck",
-    "io.github.vvb2060.mahoshojo",
-    "com.byxiaorun.detector",
-    "io.github.huskydg.memorydetector",
-    "com.zhenxi.hunter",
-};
-
-// Action returned by the companion:
-// 0 = nothing to do (unload immediately)
-// 1 = set Build manufacturer fields to the original value (whitelisted application)
-// 2 = set Build manufacturer fields to the keybox value
-enum Action : uint8_t {
-    ACTION_NONE = 0,
-    ACTION_RESTORE = 1,
-    ACTION_MATCH = 2,
-};
+constexpr const char *kTargetsPath = "/data/adb/COPG-VD/tee/rkp_targets.txt";
 
 struct CompanionReply {
-    uint8_t action;
+    uint8_t apply;
     char value[PROP_VALUE_MAX];
 };
 
@@ -104,13 +80,6 @@ bool file_has_package(const char *path, const char *proc_name) {
     return false;
 }
 
-bool is_detector_package(const char *proc_name) {
-    for (const char *pkg : kDetectorPackages) {
-        if (pkg_matches(proc_name, pkg)) return true;
-    }
-    return false;
-}
-
 bool read_single_line(const char *path, char *out, size_t out_sz) {
     FILE *fp = fopen(path, "r");
     if (!fp) return false;
@@ -118,26 +87,6 @@ bool read_single_line(const char *path, char *out, size_t out_sz) {
     if (fgets(out, static_cast<int>(out_sz), fp)) {
         trim_line(out);
         ok = (out[0] != '\0');
-    }
-    fclose(fp);
-    return ok;
-}
-
-// Reads "key=value" from a property-style file.
-bool read_key_value(const char *path, const char *key, char *out, size_t out_sz) {
-    FILE *fp = fopen(path, "r");
-    if (!fp) return false;
-    const size_t klen = strlen(key);
-    char line[256];
-    bool ok = false;
-    while (fgets(line, sizeof(line), fp)) {
-        trim_line(line);
-        if (strncmp(line, key, klen) == 0 && line[klen] == '=' && line[klen + 1] != '\0') {
-            strncpy(out, line + klen + 1, out_sz - 1);
-            out[out_sz - 1] = '\0';
-            ok = true;
-            break;
-        }
     }
     fclose(fp);
     return ok;
@@ -159,14 +108,10 @@ void companion_handler(int fd) {
     char keybox_value[PROP_VALUE_MAX] = {0};
     const bool enabled = read_single_line(kEnabledPath, flag, sizeof(flag)) && strcmp(flag, "1") == 0;
 
-    if (enabled && read_single_line(kValuePath, keybox_value, sizeof(keybox_value))) {
-        const bool whitelisted = file_has_package(kWhitelistPath, proc_name);
-        if (is_detector_package(proc_name) || !whitelisted) {
-            reply.action = ACTION_MATCH;
-            strncpy(reply.value, keybox_value, sizeof(reply.value) - 1);
-        } else if (read_key_value(kRealPath, kRealKey, reply.value, sizeof(reply.value))) {
-            reply.action = ACTION_RESTORE;
-        }
+    if (enabled && file_has_package(kTargetsPath, proc_name) &&
+        read_single_line(kValuePath, keybox_value, sizeof(keybox_value))) {
+        reply.apply = 1;
+        strncpy(reply.value, keybox_value, sizeof(reply.value) - 1);
     }
 
     write_exact(fd, &reply, sizeof(reply));
@@ -222,14 +167,14 @@ public:
                   read_exact(fd, &reply, sizeof(reply));
         close(fd);
 
-        if (!ok || reply.action == ACTION_NONE || reply.value[0] == '\0') return;
+        if (!ok || reply.apply == 0 || reply.value[0] == '\0') return;
         reply.value[sizeof(reply.value) - 1] = '\0';
         strncpy(value_, reply.value, sizeof(value_) - 1);
-        action_ = reply.action;
+        apply_ = true;
     }
 
     void postAppSpecialize(const zygisk::AppSpecializeArgs *) override {
-        if (action_ == ACTION_NONE || value_[0] == '\0') return;
+        if (!apply_ || value_[0] == '\0') return;
 
         jclass build_cls = env_->FindClass("android/os/Build");
         if (env_->ExceptionCheck() || !build_cls) {
@@ -245,7 +190,7 @@ public:
 private:
     zygisk::Api *api_ = nullptr;
     JNIEnv *env_ = nullptr;
-    uint8_t action_ = ACTION_NONE;
+    bool apply_ = false;
     char value_[PROP_VALUE_MAX] = {0};
 };
 

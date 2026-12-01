@@ -9,7 +9,7 @@ P=/data/adb/COPG-VD
 D=$P/tee
 KB=$D/keybox.xml
 CONF=$D/rkp_spoof.prop
-WL=$D/rkp_whitelist.txt
+TG=$D/rkp_targets.txt
 REAL=$D/rkp_real.prop
 STATE=$D/rkp.state
 TOPG_FILE=$D/rkp.topg
@@ -306,14 +306,14 @@ lock() { tee_lock_acquire "$D/.rkp.lock" "$1" || exit "$?"; }
 
 case "$cmd" in
 status) show_status ;;
-read-whitelist) cat "$WL" 2>/dev/null || true ;;
-save-whitelist)
+read-targets) cat "$TG" 2>/dev/null || true ;;
+save-targets)
  lock 5
  tmp=$(mktemp "$D/.rkp.XXXXXX"); trap 'rm -f "$tmp"' EXIT HUP INT TERM
  printf '%s' "${1:-}" | b64d > "$tmp" || fail 'Invalid encoding'
- [ "$(wc -c < "$tmp")" -le 49152 ] || fail 'Whitelist too large'
+ [ "$(wc -c < "$tmp")" -le 49152 ] || fail 'Target list too large'
  awk 'BEGIN {ok=1} /^[[:space:]]*($|#)/ {next} /^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$/ {next} {ok=0} END {exit !ok}' "$tmp" || fail 'Invalid package entry'
- chmod 600 "$tmp"; mv -f "$tmp" "$WL"; echo saved ;;
+ chmod 600 "$tmp"; mv -f "$tmp" "$TG"; echo saved ;;
 enable) lock 5; printf '1\n' | atomic "$CONF"; apply_now; show_status ;;
 disable) lock 5; printf '0\n' | atomic "$CONF"; apply_now; show_status ;;
 apply)
