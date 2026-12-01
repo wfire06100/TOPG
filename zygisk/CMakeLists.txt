@@ -37,3 +37,19 @@ target_link_libraries(spoof ${log-lib})
 set_target_properties(spoof PROPERTIES
     LINK_FLAGS "-Wl,--exclude-libs,ALL"
 )
+
+# RKP component: a separate Zygisk module, staged next to the TOPG module sources so that it
+# is packaged under tee/rkp-module/ and installed on demand by tee_rkp_module.sh.
+add_library(rkp SHARED rkp_module.cpp atexit.cpp)
+
+target_link_libraries(rkp ${log-lib})
+
+set_target_properties(rkp PROPERTIES
+    LINK_FLAGS "-Wl,--exclude-libs,ALL"
+)
+
+set(RKP_STAGE "${CMAKE_SOURCE_DIR}/../module/tee/rkp-module/zygisk")
+add_custom_command(TARGET rkp POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${RKP_STAGE}"
+    COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:rkp>" "${RKP_STAGE}/${ANDROID_ABI}.so"
+)
