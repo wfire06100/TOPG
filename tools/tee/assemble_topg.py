@@ -21,7 +21,8 @@ EN = {
  'tee_done':'Done', 'tee_invalid':'Invalid input or file too large',
  'ui_about_callout':'This WebUI runs locally. Optional profile and keybox updates use the network.'
 }
-FR = {\n 'tee_error_bridge':'Pont root indisponible', 'tee_error_unknown':'Erreur inconnue', 'tee_title':'Tee', 'tee_policy':'COPG-VD gère les propriétés de démarrage et les correctifs de sécurité.',
+FR = {
+ 'tee_error_bridge':'Pont root indisponible', 'tee_error_unknown':'Erreur inconnue', 'tee_title':'Tee', 'tee_policy':'COPG-VD gère les propriétés de démarrage et les correctifs de sécurité.',
  'tee_refresh':'Actualiser l’état', 'tee_keybox':'Keybox', 'tee_personal':'Keybox personnelle protégée',
  'tee_auto_update':'Mises à jour automatiques', 'tee_endpoint':'URL de base du miroir (BASE/key renvoie du XML en base64)',
  'tee_network':'Mise à jour après démarrage puis toutes les six heures. Privilégiez un miroir HTTPS fiable : HTTP n’est pas authentifié. Le contrôle XML ne garantit ni validité ni non-révocation.',
