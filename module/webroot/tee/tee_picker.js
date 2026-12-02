@@ -17,7 +17,7 @@ function updateEntry(text,pkg,mode){
 }
 window.TOPGTeeTargetDraft=Object.freeze({entries,updateEntry});
 const common=window.TOPGTeeCommon;
-const quote=common ? common.quote : value=>\"'\"+String(value).replace(/'/g,\"'\\\\''\")+\"'\";
+const quote=common ? common.quote : value => "'" + String(value).replace(/'/g, "'\\''") + "'";
 function root(command){return common?common.exec(command):Promise.reject(new Error('TEE shared helpers failed to load'));}
 function mount(){
  const open=get('tee-app-load'),panel=get('tee-tab');if(!open||!panel?.dataset.layoutReady||open.dataset.newPicker)return false;
