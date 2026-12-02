@@ -15,19 +15,9 @@ const X=fr?{
 const tr=(key,fallback)=>typeof t==='function'?t(key):fallback;
 const get=id=>document.getElementById(id);
 const pkgPattern=/^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$/;
-const quote=s=>"'"+String(s).replace(/'/g,"'\\''")+"'";
-const enc=s=>{let x='';for(const c of new TextEncoder().encode(s))x+=String.fromCharCode(c);return btoa(x);};
-let seq=0,queue=Promise.resolve();
-function shell(command){
- const task=queue.then(()=>new Promise((resolve,reject)=>{
-  const cb='topg_rkp_'+Date.now()+'_'+(++seq);
-  window[cb]=(code,out,err)=>{delete window[cb];if(String(code)==='0')resolve(out||'');else reject(new Error(err||out||X.err));};
-  try{if(typeof ksu==='undefined'||typeof ksu.exec!=='function')throw new Error('Root bridge unavailable');ksu.exec(command,'{}',cb);}
-  catch(e){delete window[cb];reject(e);}
- }));
- queue=task.catch(()=>undefined);return task;
-}
-const run=(action,...args)=>shell('sh '+quote(cli)+' '+[action,...args].map(quote).join(' '));
+const common=window.TOPGTeeCommon;
+if(!common)throw new Error('TEE shared helpers failed to load');
+const run=(action,...args)=>common.run(cli,action,...args);
 function parse(raw){const o={};for(const l of String(raw).split(/\r?\n/)){const i=l.indexOf('=');if(i>0)o[l.slice(0,i)]=l.slice(i+1);}return o;}
 function parseList(text){const s=new Set();for(const l of String(text).split(/\r?\n/)){const p=l.trim();if(pkgPattern.test(p))s.add(p);}return s;}
 function themedToggle(){
@@ -76,7 +66,7 @@ function mount(){
   toggle.checked=s.enabled==='1';statusEl.textContent=describe(s);ready=true;label();
  }
  function controls(){toggle.disabled=busy||!ready;open.disabled=busy||!ready;}
- async function act(fn){if(busy)return;busy=true;controls();try{await fn();}catch(e){statusEl.textContent=X.err+' : '+String(e.message||e);try{await refresh();}catch(_){}}finally{busy=false;controls();}}
+ async function act(fn){if(busy)return;busy=true;controls();try{await common.withLoading([open,toggle],fn);}catch(e){common.notify(statusEl,X.err+' : '+common.message(e),'error');try{await refresh();}catch(_){}}finally{busy=false;controls();}}
  toggle.addEventListener('change',()=>act(async()=>{
   const s=parse(await run(toggle.checked?'enable':'disable'));
   statusEl.textContent=describe(s);
