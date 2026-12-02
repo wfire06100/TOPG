@@ -38,17 +38,29 @@ function notify(node, value, kind) {
  node.setAttribute('role', kind === 'error' ? 'alert' : 'status');
  node.setAttribute('aria-live', kind === 'error' ? 'assertive' : 'polite');
 }
-async function withLoading(buttons, work) {
- const list = Array.from(buttons || []).filter(Boolean);
- const previous = list.map(button => [button, button.disabled, button.getAttribute('aria-busy')]);
- list.forEach(button => { button.disabled = true; button.setAttribute('aria-busy', 'true'); });
- try { return await work(); }
- finally {
-  list.forEach(([button, disabled, busy]) => {
-   button.disabled = disabled;
-   if (busy === null) button.removeAttribute('aria-busy'); else button.setAttribute('aria-busy', busy);
-  });
+function withLoading(buttons, work) {
+ const list=[];
+ if(buttons){
+  if(typeof buttons.length==='number'){
+   for(let i=0;i<buttons.length;i++)if(buttons[i])list.push(buttons[i]);
+  }else list.push(buttons);
  }
+ const previous=[];
+ for(let i=0;i<list.length;i++){
+  const button=list[i];
+  previous.push({button:button,disabled:button.disabled,busy:button.getAttribute('aria-busy')});
+  button.disabled=true;
+  button.setAttribute('aria-busy','true');
+ }
+ return Promise.resolve().then(work).finally(()=>{
+  for(let i=0;i<previous.length;i++){
+   const item=previous[i],button=item.button;
+   button.disabled=item.disabled;
+   if(item.busy===null)button.removeAttribute('aria-busy');
+   else button.setAttribute('aria-busy',item.busy);
+  }
+ });
 }
+
 window.TOPGTeeCommon = Object.freeze({ exec, run, quote, message, notify, withLoading, t: key => t(key) });
 })();
