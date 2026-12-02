@@ -73,7 +73,6 @@ def assemble(root,engine,upstream,out):
  with (out/'sepolicy.rule').open('a') as f: f.write('\n# TEESimulator-RS component\n'+policy+'\nallow keystore adb_data_file dir { search getattr open read write add_name remove_name }\nallow keystore system_file dir search\n')
  once(web/'index.html','</body>','<script src="tee/tee.js" defer></script>\n</body>')
  html=(web/'index.html').read_text().replace('<title>COPG-VD</title>','<title>TOPG</title>').replace('>COPG-VD <span','>TOPG <span')
- html=html.replace('</body>','<script src="tee/tee_picker.js" defer></script>\n</body>')
  (web/'index.html').write_text(html)
  with (web/'lang/en.js').open('a') as f: f.write('\nObject.assign(window.__I18N_EN, '+json.dumps(EN,ensure_ascii=False)+');\n')
  for lang,extra in [('en',EN),('fr',FR)]:
