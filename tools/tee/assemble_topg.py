@@ -71,7 +71,7 @@ def assemble(root,engine,upstream,out):
  if '/data/adb/tricky_store' not in s: raise RuntimeError('Missing security-patch anchor')
  service.write_text(s.replace('/data/adb/tricky_store','/data/adb/COPG-VD/tee').replace('u:object_r:trickystore_data_file:s0','u:object_r:adb_data_file:s0')+'\nsh "$MODDIR/tee/tee_manager.sh" boot >> /data/adb/COPG-VD/tee-boot.log 2>&1\n')
  with (out/'sepolicy.rule').open('a') as f: f.write('\n# TEESimulator-RS component\n'+policy+'\nallow keystore adb_data_file dir { search getattr open read write add_name remove_name }\nallow keystore system_file dir search\n')
- once(web/'index.html','</body>','<script src="tee/tee.js" defer></script>\n</body>')
+ once(web/'index.html','</body>','<script src="tee/tee_common.js" defer></script>\n<script src="tee/tee.js" defer></script>\n</body>')
  html=(web/'index.html').read_text().replace('<title>COPG-VD</title>','<title>TOPG</title>').replace('>COPG-VD <span','>TOPG <span')
  (web/'index.html').write_text(html)
  with (web/'lang/en.js').open('a') as f: f.write('\nObject.assign(window.__I18N_EN, '+json.dumps(EN,ensure_ascii=False)+');\n')
