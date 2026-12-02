@@ -45,5 +45,5 @@ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',
 (function(){
 'use strict';
 function load(src){return new Promise((resolve,reject)=>{const script=document.createElement('script');script.src=src;script.onload=resolve;script.onerror=()=>reject(new Error('Failed to load '+src));document.head.append(script);});}
-load('tee/tee_common.js').then(()=>load('tee/tee_layout.js')).then(()=>load('tee/tee_schedule.js')).then(()=>load('tee/tee_rkp.js')).catch(error=>{const output=document.getElementById('tee-output');if(window.TOPGTeeCommon)window.TOPGTeeCommon.notify(output,window.TOPGTeeCommon.message(error),'error');else if(output)output.textContent=String(error);});
+load('tee/tee_common.js').then(()=>load('tee/tee_layout.js')).then(()=>load('tee/tee_schedule.js')).then(()=>load('tee/tee_rkp.js')).then(()=>load('tee/tee_picker.js')).catch(error=>{const output=document.getElementById('tee-output');if(window.TOPGTeeCommon)window.TOPGTeeCommon.notify(output,window.TOPGTeeCommon.message(error),'error');else if(output)output.textContent=String(error);});
 })();
