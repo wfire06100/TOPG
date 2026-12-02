@@ -3,14 +3,10 @@
 'use strict';
 const cli='/data/adb/modules/COPG-VD/tee/tee_rkp.sh';
 const fr=/^fr/i.test(document.documentElement.lang||navigator.language||'');
-const X=fr?{
- title:'Spoof RKP',enable:'Spoof RKP',hint:'Fabricant aligné sur la keybox dans les applications choisies (map[3])',off:'Désactivé.',nokb:'Aucune keybox active.',
- nork:'La keybox n’a pas de fabricant RKP : rien n’est modifié.',on:'Fabricant de la keybox',wl:'Applications ciblées',
- filter:'Filtrer',close:'Fermer',save:'Enregistrer',saved:'Enregistré',err:'Échec'
-}:{
- title:'RKP spoof',enable:'RKP spoof',hint:'Manufacturer matched to the active keybox in the chosen apps (map[3])',off:'Disabled.',nokb:'No active keybox.',
- nork:'The keybox has no RKP manufacturer: nothing is changed.',on:'Keybox manufacturer',wl:'Target apps',
- filter:'Filter',close:'Close',save:'Save',saved:'Saved',err:'Failed'
+const X={
+ title:t('tee_rkp_title'),enable:t('tee_rkp_enable'),hint:t('tee_rkp_hint'),off:t('tee_rkp_off'),nokb:t('tee_rkp_nokb'),
+ nork:t('tee_rkp_nork'),on:t('tee_rkp_on'),wl:t('tee_rkp_wl'),filter:t('tee_rkp_filter'),
+ close:t('tee_rkp_close'),save:t('tee_rkp_save'),saved:t('tee_rkp_saved'),err:t('tee_rkp_err')
 };
 const tr=(key,fallback)=>typeof t==='function'?t(key):fallback;
 const get=id=>document.getElementById(id);
