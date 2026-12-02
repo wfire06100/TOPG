@@ -66,7 +66,7 @@ function mount() {
   bootConfirmOpen=true;
   if(!await confirmBootHash()){bootConfirmOpen=false;return;}
   bootReset.disabled=true;bootResult.hidden=false;
-  common.withLoading([bootReset],()=>common.exec("sh -c 'test \\"$(id -u)\\" = 0 && rm -f /data/adb/COPG-VD/tee/boot_hash.bin && test ! -e /data/adb/COPG-VD/tee/boot_hash.bin'"))
+  common.withLoading([bootReset],()=>common.exec("sh -c 'test $(id -u) = 0 && rm -f /data/adb/COPG-VD/tee/boot_hash.bin && test ! -e /data/adb/COPG-VD/tee/boot_hash.bin'"))
    .then(()=>common.notify(bootResult,'Boot hash reset. Reset the key in Attestation Key, then run a new attestation.','success'))
    .catch(error=>common.notify(bootResult,common.message(error),'error'))
    .finally(()=>{bootReset.disabled=false;});
