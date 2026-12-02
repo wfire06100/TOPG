@@ -10,7 +10,7 @@ import zipfile
 from pathlib import Path
 
 EN = {
- 'tee_error_bridge':'Root bridge unavailable', 'tee_error_unknown':'Unknown error', 'tee_title':'Tee', 'tee_policy':'COPG-VD controls boot properties and security patches.',
+ 'tee_error_bridge':'Root bridge unavailable', 'tee_error_unknown':'Unknown error', 'tee_boot_reset_done':'Boot hash reset. Reset the key in Attestation Key, then run a new attestation.', 'tee_rkp_title':'RKP spoof', 'tee_rkp_enable':'RKP spoof', 'tee_rkp_hint':'Manufacturer matched to the active keybox in the chosen apps (map[3])', 'tee_rkp_off':'Disabled.', 'tee_rkp_nokb':'No active keybox.', 'tee_rkp_nork':'The keybox has no RKP manufacturer: nothing is changed.', 'tee_rkp_on':'Keybox manufacturer', 'tee_rkp_wl':'Target apps', 'tee_rkp_filter':'Filter', 'tee_rkp_close':'Close', 'tee_rkp_save':'Save', 'tee_rkp_saved':'Saved', 'tee_rkp_err':'Failed', 'tee_title':'Tee', 'tee_policy':'COPG-VD controls boot properties and security patches.',
  'tee_refresh':'Refresh status', 'tee_keybox':'Keybox', 'tee_personal':'Personal keybox (protected)',
  'tee_auto_update':'Automatic updates', 'tee_endpoint':'Mirror base URL (BASE/key returns base64 XML)',
  'tee_network':'Updates run after boot and every six hours. Prefer a trusted HTTPS mirror; HTTP is unauthenticated. XML structure checks do not prove validity or non-revocation.',
@@ -22,7 +22,7 @@ EN = {
  'ui_about_callout':'This WebUI runs locally. Optional profile and keybox updates use the network.'
 }
 FR = {
- 'tee_error_bridge':'Pont root indisponible', 'tee_error_unknown':'Erreur inconnue', 'tee_title':'Tee', 'tee_policy':'COPG-VD gère les propriétés de démarrage et les correctifs de sécurité.',
+ 'tee_error_bridge':'Pont root indisponible', 'tee_error_unknown':'Erreur inconnue', 'tee_boot_reset_done':'Boot hash réinitialisé. Réinitialisez la clé dans Attestation Key, puis lancez une nouvelle attestation.', 'tee_rkp_title':'Usurpation RKP', 'tee_rkp_enable':'Usurpation RKP', 'tee_rkp_hint':'Fabricant aligné sur la keybox active dans les applications choisies (map[3])', 'tee_rkp_off':'Désactivé.', 'tee_rkp_nokb':'Aucune keybox active.', 'tee_rkp_nork':'La keybox ne contient pas de fabricant RKP : aucune modification.', 'tee_rkp_on':'Fabricant de la keybox', 'tee_rkp_wl':'Applications ciblées', 'tee_rkp_filter':'Filtrer', 'tee_rkp_close':'Fermer', 'tee_rkp_save':'Enregistrer', 'tee_rkp_saved':'Enregistré', 'tee_rkp_err':'Échec', 'tee_title':'Tee', 'tee_policy':'COPG-VD gère les propriétés de démarrage et les correctifs de sécurité.',
  'tee_refresh':'Actualiser l’état', 'tee_keybox':'Keybox', 'tee_personal':'Keybox personnelle protégée',
  'tee_auto_update':'Mises à jour automatiques', 'tee_endpoint':'URL de base du miroir (BASE/key renvoie du XML en base64)',
  'tee_network':'Mise à jour après démarrage puis toutes les six heures. Privilégiez un miroir HTTPS fiable : HTTP n’est pas authentifié. Le contrôle XML ne garantit ni validité ni non-révocation.',
