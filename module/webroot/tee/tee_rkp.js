@@ -2,18 +2,15 @@
 (function(){
 'use strict';
 const cli='/data/adb/modules/COPG-VD/tee/tee_rkp.sh';
-const cliModule='/data/adb/modules/COPG-VD/tee/tee_rkp_module.sh';
 const fr=/^fr/i.test(document.documentElement.lang||navigator.language||'');
 const X=fr?{
  title:'Spoof RKP',enable:'Spoof RKP',hint:'Fabricant aligné sur la keybox dans les applications choisies (map[3])',off:'Désactivé.',nokb:'Aucune keybox active.',
  nork:'La keybox n’a pas de fabricant RKP : rien n’est modifié.',on:'Fabricant de la keybox',wl:'Applications ciblées',
- filter:'Filtrer',close:'Fermer',save:'Enregistrer',saved:'Enregistré',err:'Échec',
- nozygisk:'Zygisk introuvable',reboot:'Redémarrage requis'
+ filter:'Filtrer',close:'Fermer',save:'Enregistrer',saved:'Enregistré',err:'Échec'
 }:{
  title:'RKP spoof',enable:'RKP spoof',hint:'Manufacturer matched to the active keybox in the chosen apps (map[3])',off:'Disabled.',nokb:'No active keybox.',
  nork:'The keybox has no RKP manufacturer: nothing is changed.',on:'Keybox manufacturer',wl:'Target apps',
- filter:'Filter',close:'Close',save:'Save',saved:'Saved',err:'Failed',
- nozygisk:'Zygisk not found',reboot:'Reboot required'
+ filter:'Filter',close:'Close',save:'Save',saved:'Saved',err:'Failed'
 };
 const tr=(key,fallback)=>typeof t==='function'?t(key):fallback;
 const get=id=>document.getElementById(id);
@@ -31,7 +28,6 @@ function shell(command){
  queue=task.catch(()=>undefined);return task;
 }
 const run=(action,...args)=>shell('sh '+quote(cli)+' '+[action,...args].map(quote).join(' '));
-const runModule=action=>shell('sh '+quote(cliModule)+' '+quote(action));
 function parse(raw){const o={};for(const l of String(raw).split(/\r?\n/)){const i=l.indexOf('=');if(i>0)o[l.slice(0,i)]=l.slice(i+1);}return o;}
 function parseList(text){const s=new Set();for(const l of String(text).split(/\r?\n/)){const p=l.trim();if(pkgPattern.test(p))s.add(p);}return s;}
 function themedToggle(){
@@ -68,27 +64,22 @@ function mount(){
  const statusEl=get('rkp-status'),open=get('rkp-open');
  let targets=new Set(),busy=false,ready=false;
  function label(){open.textContent=X.wl+' ('+targets.size+')';}
- function describe(s,m){
+ function describe(s){
   if(s.enabled!=='1')return X.off;
   if(s.keybox!=='present')return X.nokb;
   if(s.rkp!=='1'||!s.manufacturer)return X.nork;
-  let text=X.on+' : '+s.manufacturer+' · ro.product.manufacturer = '+(s.prop_manufacturer||'—');
-  if(!m.zygisk)text+=' · '+X.nozygisk;
-  if(m.reboot==='1')text+=' · '+X.reboot;
-  return text;
+  return X.on+' : '+s.manufacturer+' · ro.product.manufacturer = '+(s.prop_manufacturer||'—');
  }
- async function moduleStatus(){try{return parse(await runModule('status'));}catch(e){return {};}}
  async function refresh(){
   const s=parse(await run('status'));
   targets=parseList(await run('read-targets'));
-  toggle.checked=s.enabled==='1';statusEl.textContent=describe(s,await moduleStatus());ready=true;label();
+  toggle.checked=s.enabled==='1';statusEl.textContent=describe(s);ready=true;label();
  }
  function controls(){toggle.disabled=busy||!ready;open.disabled=busy||!ready;}
  async function act(fn){if(busy)return;busy=true;controls();try{await fn();}catch(e){statusEl.textContent=X.err+' : '+String(e.message||e);try{await refresh();}catch(_){}}finally{busy=false;controls();}}
  toggle.addEventListener('change',()=>act(async()=>{
   const s=parse(await run(toggle.checked?'enable':'disable'));
-  try{await runModule('sync');}catch(e){}
-  statusEl.textContent=describe(s,await moduleStatus());
+  statusEl.textContent=describe(s);
  }));
  async function openTargets(){
   targets=parseList(await run('read-targets'));

@@ -14,11 +14,10 @@
  *  Site           : https://vd.priv8.ru
  *  Source         : https://github.com/VD171/COPG-VD
  *  GitHub         : @VD171 https://github.com/VD171
- *  XDA-Developers : @VD171 https://xdaforums.com/m/vd171.4699873/
- *  XDA thread     : https://xdaforums.com/t/COPG-VD.4807698/
- *  Telegram       : @VD_Priv8 https://t.me/VD_Priv8
- *  Channel        : @Priv8_VD https://t.me/Priv8_VD
- *  Discord        : @VD.Priv8 https://discord.com/users/1296831918989639721
+ *  XDA-Developers : https://xdaforums.com/m/vd171.4699873/
+ *  Telegram       : https://t.me/VD_Priv8
+ *  Channel        : https://t.me/Priv8_VD
+ *  Discord        : https://discord.com/users/1296831918989639721
  *  E-mail         : vd.priv8@pm.me
  * ======================================================================
  */
@@ -52,6 +51,12 @@ static const std::string config_file = "/data/adb/COPG-VD/COPG-VD.json";
 static const std::string legacy_config = "/data/adb/COPG-VD.json";
 static const std::string rom_prop_file = "/system/build.prop";
 static const std::string force_marker = "/data/adb/COPG-VD/.force";
+
+// TOPG RKP spoof: only the applications listed in rkp_targets.txt get the keybox
+// manufacturer in their Java Build fields. Every other process is left untouched.
+static const std::string rkp_enabled_file = "/data/adb/COPG-VD/tee/rkp_spoof.prop";
+static const std::string rkp_value_file = "/data/adb/COPG-VD/tee/rkp.topg";
+static const std::string rkp_targets_file = "/data/adb/COPG-VD/tee/rkp_targets.txt";
 
 enum class VersionPolicy { Never, Rom, Force };
 
@@ -168,6 +173,33 @@ static void forEachLine(const std::string& text, void (*fn)(const std::string&, 
     }
 }
 
+static bool rkpEnabled() {
+    std::string text;
+    if (!readFile(rkp_enabled_file, text)) return false;
+    return trim(text) == "1";
+}
+
+static bool rkpValue(std::string& out) {
+    std::string text;
+    if (!readFile(rkp_value_file, text)) return false;
+    out = trim(text);
+    return !out.empty();
+}
+
+static bool rkpTargeted(const std::string& proc) {
+    std::string text;
+    if (!readFile(rkp_targets_file, text)) return false;
+    size_t start = 0;
+    while (start < text.size()) {
+        size_t nl = text.find('\n', start);
+        if (nl == std::string::npos) nl = text.size();
+        const std::string line = trim(text.substr(start, nl - start));
+        if (!line.empty() && line[0] != '#' && procMatches(line, proc)) return true;
+        start = nl + 1;
+    }
+    return false;
+}
+
 static RomVersion readRomVersion() {
     RomVersion rom;
     std::string text;
@@ -224,7 +256,7 @@ static std::string tokenText(const std::string& text, const jsmntok_t& tok) {
 static bool trailingComma(const std::string& text, const jsmntok_t& tok) {
     int p = tok.end - 2;
     while (p > tok.start && std::isspace(static_cast<unsigned char>(text[p]))) p--;
-    return p > tok.start && text[p] == ',';
+    return p > tok.start && std::isspace(static_cast<unsigned char>(text[p]));
 }
 
 static bool gapHas(const std::string& text, int a, int b, char c) {
@@ -443,6 +475,8 @@ private:
     bool scoped_mode = false;
     bool keep_resident = false;
     bool restrict_global = false;
+    bool rkp_apply_ = false;
+    std::string rkp_value_;
     bool isGlobalField(const char* key) const {
         for (const auto& k : scope_cfg.global_fields) if (k == key) return true;
         return false;
@@ -462,6 +496,35 @@ private:
             cfg_ok = true;
         }
         cfg_mtime = st.st_mtime;
+    }
+
+    void applyRkp() {
+        if (!rkp_apply_ || rkp_value_.empty()) return;
+        jclass buildClass = env->FindClass("android/os/Build");
+        if (!buildClass) {
+            env->ExceptionClear();
+            return;
+        }
+        auto setField = [&](const char* name) {
+            jfieldID fid = env->GetStaticFieldID(buildClass, name, "Ljava/lang/String;");
+            if (env->ExceptionCheck()) {
+                env->ExceptionClear();
+                return;
+            }
+            if (!fid) return;
+            jstring js = env->NewStringUTF(rkp_value_.c_str());
+            if (!js || env->ExceptionCheck()) {
+                env->ExceptionClear();
+                return;
+            }
+            env->SetStaticObjectField(buildClass, fid, js);
+            env->DeleteLocalRef(js);
+            if (env->ExceptionCheck()) env->ExceptionClear();
+        };
+        setField("MANUFACTURER");
+        setField("MANUFACTURER_FOR_ATTESTATION");
+        env->DeleteLocalRef(buildClass);
+        LOGV("rkp: applied manufacturer=%s proc=%s", rkp_value_.c_str(), current_proc.c_str());
     }
 
     void spoofDevice() {
@@ -793,9 +856,13 @@ public:
     }
 
     void preAppSpecialize(zygisk::AppSpecializeArgs* args) override {
-        if (!scoped_mode) return;
         refreshEnv();
         const std::string proc = niceName(args);
+        rkp_apply_ = false;
+        rkp_value_.clear();
+        if (rkpEnabled() && rkpTargeted(proc) && rkpValue(rkp_value_))
+            rkp_apply_ = true;
+        if (!scoped_mode) return;
         const bool inMain = inScope(scope_cfg, proc);
         const bool inDrm  = scope_cfg.motor_drm && inDrmScope(scope_cfg, proc);
         if (!inMain && !inDrm) {
@@ -806,13 +873,14 @@ public:
     }
 
     void postAppSpecialize(const zygisk::AppSpecializeArgs* args) override {
-        if (!scoped_mode) return;
         refreshEnv();
-        const std::string proc = niceName(args);
-        const bool inMain = inScope(scope_cfg, proc);
-        const bool inDrm  = scope_cfg.motor_drm && inDrmScope(scope_cfg, proc);
-        LOGV("postAppSpecialize: proc=%s inScope=%d inDrm=%d", proc.c_str(), inMain, inDrm);
-        if (inMain) { current_proc = proc; applyEngines(); }
+        current_proc = niceName(args);
+        if (rkp_apply_) applyRkp();
+        if (!scoped_mode) return;
+        const bool inMain = inScope(scope_cfg, current_proc);
+        const bool inDrm  = scope_cfg.motor_drm && inDrmScope(scope_cfg, current_proc);
+        LOGV("postAppSpecialize: proc=%s inScope=%d inDrm=%d", current_proc.c_str(), inMain, inDrm);
+        if (inMain) { current_proc = current_proc; applyEngines(); }
         if (inDrm) installDrmHook();
         if (!keep_resident) api->setOption(zygisk::DLCLOSE_MODULE_LIBRARY);
     }

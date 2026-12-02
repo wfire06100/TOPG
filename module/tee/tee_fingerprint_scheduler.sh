@@ -11,7 +11,6 @@ if [ "$cmd" = run ]; then
  tee_lock_acquire "$D/.fingerprint-daemon.lock" 0 || exit 0
  while [ ! -e "$M/../disable" ] && [ ! -e "$M/../remove" ]; do
   if [ -f "$M/tee_rkp.sh" ]; then sh "$M/tee_rkp.sh" apply --if-needed >/dev/null 2>&1 || true; fi
-  if [ -f "$M/tee_rkp_module.sh" ]; then sh "$M/tee_rkp_module.sh" sync >/dev/null 2>&1 || true; fi
   sh "$0" tick >> "$D/fingerprint.log" 2>&1 || true
   sleep 10
  done
@@ -41,7 +40,6 @@ update_fingerprint() {
   fi
  fi
  if [ -f "$M/tee_rkp.sh" ]; then sh "$M/tee_rkp.sh" apply >/dev/null 2>&1 || true; fi
- if [ -f "$M/tee_rkp_module.sh" ]; then sh "$M/tee_rkp_module.sh" sync >/dev/null 2>&1 || true; fi
  return "$update_rc"
 }
 load
