@@ -851,7 +851,7 @@ public:
         if (!scoped_mode) {
             applyEngines();
             installDrmHook();
-            if (!keep_resident) api->setOption(zygisk::DLCLOSE_MODULE_LIBRARY);
+            if (!keep_resident && !rkpEnabled()) api->setOption(zygisk::DLCLOSE_MODULE_LIBRARY);
         } else {
             spoofGlobalFields();
         }
@@ -863,7 +863,8 @@ public:
         const std::string proc = niceName(args);
         const bool inMain = inScope(scope_cfg, proc);
         const bool inDrm  = scope_cfg.motor_drm && inDrmScope(scope_cfg, proc);
-        if (!inMain && !inDrm) {
+        const bool inRkp  = rkpEnabled() && rkpTargeted(proc);
+        if (!inMain && !inDrm && !inRkp) {
             api->setOption(zygisk::DLCLOSE_MODULE_LIBRARY);
             return;
         }
@@ -871,12 +872,9 @@ public:
     }
 
     void postAppSpecialize(const zygisk::AppSpecializeArgs* args) override {
-        if (!scoped_mode) return;
         refreshEnv();
         const std::string proc = niceName(args);
-        const bool inMain = inScope(scope_cfg, proc);
-        const bool inDrm  = scope_cfg.motor_drm && inDrmScope(scope_cfg, proc);
-        LOGV("postAppSpecialize: proc=%s inScope=%d inDrm=%d", proc.c_str(), inMain, inDrm);
+        LOGV("postAppSpecialize: proc=%s scoped=%d", proc.c_str(), scoped_mode);
 
         rkp_apply_ = false;
         rkp_value_.clear();
@@ -888,9 +886,18 @@ public:
             }
         }
 
-        if (inMain) { current_proc = proc; applyEngines(); }
-        if (rkp_apply_) applyRkp();
-        if (inDrm) installDrmHook();
+        if (scoped_mode) {
+            const bool inMain = inScope(scope_cfg, proc);
+            const bool inDrm  = scope_cfg.motor_drm && inDrmScope(scope_cfg, proc);
+            LOGV("postAppSpecialize: inScope=%d inDrm=%d", inMain, inDrm);
+            if (inMain) { current_proc = proc; applyEngines(); }
+            if (inDrm) installDrmHook();
+        }
+
+        if (rkp_apply_) {
+            current_proc = proc;
+            applyRkp();
+        }
         if (!keep_resident) api->setOption(zygisk::DLCLOSE_MODULE_LIBRARY);
     }
 };
