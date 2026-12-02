@@ -10,7 +10,7 @@ import zipfile
 from pathlib import Path
 
 EN = {
- 'tee_title':'Tee', 'tee_policy':'COPG-VD controls boot properties and security patches.',
+ 'tee_error_bridge':'Root bridge unavailable', 'tee_error_unknown':'Unknown error', 'tee_error_bridge':'Pont root indisponible', 'tee_error_unknown':'Erreur inconnue', 'tee_title':'Tee', 'tee_policy':'COPG-VD controls boot properties and security patches.',
  'tee_refresh':'Refresh status', 'tee_keybox':'Keybox', 'tee_personal':'Personal keybox (protected)',
  'tee_auto_update':'Automatic updates', 'tee_endpoint':'Mirror base URL (BASE/key returns base64 XML)',
  'tee_network':'Updates run after boot and every six hours. Prefer a trusted HTTPS mirror; HTTP is unauthenticated. XML structure checks do not prove validity or non-revocation.',
@@ -91,7 +91,7 @@ def assemble(root,engine,upstream,out):
  (out/'zygisk').mkdir(exist_ok=True)
  for abi in ('arm64-v8a','armeabi-v7a','x86_64'): shutil.copy(root/'zygisk/build'/abi/'libspoof.so',out/'zygisk'/(abi+'.so'))
  for p in out.rglob('*.sh'): subprocess.run(['sh','-n',str(p)],check=True)
- for name in ('tee.js','tee_layout.js','tee_apps.js','tee_picker.js'): subprocess.run(['node','--check',str(web/'tee'/name)],check=True)
+ for name in ('tee.js','tee_common.js','tee_layout.js','tee_apps.js','tee_picker.js','tee_schedule.js','tee_rkp.js'): subprocess.run(['node','--check',str(web/'tee'/name)],check=True)
  subprocess.run(['node',str(root/'tests/tee-layout-detachment.test.cjs')],check=True)
  subprocess.run(['node',str(root/'tests/tee-picker-targets.test.cjs'),str(web/'tee/tee_picker.js')],check=True)
  for p in [*out.glob('*.sh'),tee/'tee_manager.sh',out/'META-INF/com/google/android/update-binary']: p.chmod(0o755)
