@@ -1,6 +1,8 @@
 /* Copyright (C) 2026 wfire06100; SPDX-License-Identifier: Apache-2.0 */
 (function () {
 'use strict';
+const common=window.TOPGTeeCommon;
+if(!common)throw new Error('TEE shared helpers failed to load');
 const get = id => document.getElementById(id);
 function mount() {
  const panel=get('tee-tab');
@@ -37,7 +39,6 @@ function mount() {
  bootReset.style.cssText='width:100%;background:rgba(255,145,0,.16);color:#ff9800;border:1px solid #ff9800;box-shadow:0 0 10px rgba(255,145,0,.22),inset 0 0 8px rgba(255,145,0,.08)';
  const bootResult=document.createElement('p');bootResult.setAttribute('role','status');bootResult.setAttribute('aria-live','polite');bootResult.hidden=true;
  diagnostics.append(actions(bootReset),bootResult);
- let bootResetSequence=0;
  let bootConfirmOpen=false;
  function confirmBootHash(){
   return new Promise(resolve=>{
@@ -63,16 +64,14 @@ function mount() {
  bootReset.onclick=async()=>{
   if(bootReset.disabled||bootConfirmOpen)return;
   bootConfirmOpen=true;
-  if(!await confirmBootHash())return;
-  bootReset.disabled=true;bootResult.hidden=false;bootResult.textContent='Resetting boot hash…';
-  const callback='topg_boot_hash_reset_'+Date.now()+'_'+(++bootResetSequence);
-  const finish=(ok,message)=>{delete window[callback];bootReset.disabled=false;bootResult.textContent=message;};
-  window[callback]=(code,stdout,stderr)=>{const ok=code===0||code==='0';finish(ok,ok?'Boot hash reset. Reset the key in Attestation Key, then run a new attestation.':([stdout,stderr].filter(Boolean).join('\n')||'Boot hash reset failed.'));};
-  try{
-   if(typeof ksu==='undefined'||typeof ksu.exec!=='function')throw new Error('Root bridge unavailable');
-   ksu.exec("sh -c 'test \"$(id -u)\" = 0 && rm -f /data/adb/COPG-VD/tee/boot_hash.bin && test ! -e /data/adb/COPG-VD/tee/boot_hash.bin'",'{}',callback);
-  }catch(e){finish(false,String(e));}
+  if(!await confirmBootHash()){bootConfirmOpen=false;return;}
+  bootReset.disabled=true;bootResult.hidden=false;
+  common.withLoading([bootReset],()=>common.exec("sh -c 'test \\"$(id -u)\\" = 0 && rm -f /data/adb/COPG-VD/tee/boot_hash.bin && test ! -e /data/adb/COPG-VD/tee/boot_hash.bin'"))
+   .then(()=>common.notify(bootResult,'Boot hash reset. Reset the key in Attestation Key, then run a new attestation.','success'))
+   .catch(error=>common.notify(bootResult,common.message(error),'error'))
+   .finally(()=>{bootReset.disabled=false;});
  };
+
  root.replaceChildren(status,keybox,targets,schedule,diagnostics);
  if(existingApps)appSlot.append(existingApps);
  get('tee-target').rows=8;
