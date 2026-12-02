@@ -16,7 +16,7 @@
  *  GitHub         : @VD171 https://github.com/VD171
  *  XDA-Developers : https://xdaforums.com/m/vd171.4699873/
  *  Telegram       : https://t.me/VD_Priv8
- *  Channel        : https://t.me/Priv8_VD
+ *  Channel        : @Priv8_VD https://t.me/Priv8_VD
  *  Discord        : https://discord.com/users/1296831918989639721
  *  E-mail         : vd.priv8@pm.me
  * ======================================================================
@@ -57,6 +57,8 @@ static const std::string force_marker = "/data/adb/COPG-VD/.force";
 static const std::string rkp_enabled_file = "/data/adb/COPG-VD/tee/rkp_spoof.prop";
 static const std::string rkp_value_file = "/data/adb/COPG-VD/tee/rkp.topg";
 static const std::string rkp_targets_file = "/data/adb/COPG-VD/tee/rkp_targets.txt";
+
+static bool procMatches(const std::string& entry, const std::string& proc);
 
 enum class VersionPolicy { Never, Rom, Force };
 
@@ -256,7 +258,7 @@ static std::string tokenText(const std::string& text, const jsmntok_t& tok) {
 static bool trailingComma(const std::string& text, const jsmntok_t& tok) {
     int p = tok.end - 2;
     while (p > tok.start && std::isspace(static_cast<unsigned char>(text[p]))) p--;
-    return p > tok.start && std::isspace(static_cast<unsigned char>(text[p]));
+    return p > tok.start && text[p] == ',';
 }
 
 static bool gapHas(const std::string& text, int a, int b, char c) {
@@ -856,13 +858,9 @@ public:
     }
 
     void preAppSpecialize(zygisk::AppSpecializeArgs* args) override {
+        if (!scoped_mode) return;
         refreshEnv();
         const std::string proc = niceName(args);
-        rkp_apply_ = false;
-        rkp_value_.clear();
-        if (rkpEnabled() && rkpTargeted(proc) && rkpValue(rkp_value_))
-            rkp_apply_ = true;
-        if (!scoped_mode) return;
         const bool inMain = inScope(scope_cfg, proc);
         const bool inDrm  = scope_cfg.motor_drm && inDrmScope(scope_cfg, proc);
         if (!inMain && !inDrm) {
@@ -873,14 +871,25 @@ public:
     }
 
     void postAppSpecialize(const zygisk::AppSpecializeArgs* args) override {
-        refreshEnv();
-        current_proc = niceName(args);
-        if (rkp_apply_) applyRkp();
         if (!scoped_mode) return;
-        const bool inMain = inScope(scope_cfg, current_proc);
-        const bool inDrm  = scope_cfg.motor_drm && inDrmScope(scope_cfg, current_proc);
-        LOGV("postAppSpecialize: proc=%s inScope=%d inDrm=%d", current_proc.c_str(), inMain, inDrm);
-        if (inMain) { current_proc = current_proc; applyEngines(); }
+        refreshEnv();
+        const std::string proc = niceName(args);
+        const bool inMain = inScope(scope_cfg, proc);
+        const bool inDrm  = scope_cfg.motor_drm && inDrmScope(scope_cfg, proc);
+        LOGV("postAppSpecialize: proc=%s inScope=%d inDrm=%d", proc.c_str(), inMain, inDrm);
+
+        rkp_apply_ = false;
+        rkp_value_.clear();
+        if (rkpEnabled() && rkpTargeted(proc)) {
+            std::string value;
+            if (rkpValue(value)) {
+                rkp_apply_ = true;
+                rkp_value_ = value;
+            }
+        }
+
+        if (inMain) { current_proc = proc; applyEngines(); }
+        if (rkp_apply_) applyRkp();
         if (inDrm) installDrmHook();
         if (!keep_resident) api->setOption(zygisk::DLCLOSE_MODULE_LIBRARY);
     }
