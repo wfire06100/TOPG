@@ -858,23 +858,8 @@ public:
     }
 
     void preAppSpecialize(zygisk::AppSpecializeArgs* args) override {
-        if (!scoped_mode) return;
         refreshEnv();
         const std::string proc = niceName(args);
-        const bool inMain = inScope(scope_cfg, proc);
-        const bool inDrm  = scope_cfg.motor_drm && inDrmScope(scope_cfg, proc);
-        const bool inRkp  = rkpEnabled() && rkpTargeted(proc);
-        if (!inMain && !inDrm && !inRkp) {
-            api->setOption(zygisk::DLCLOSE_MODULE_LIBRARY);
-            return;
-        }
-        reloadConfigIfChanged();
-    }
-
-    void postAppSpecialize(const zygisk::AppSpecializeArgs* args) override {
-        refreshEnv();
-        const std::string proc = niceName(args);
-        LOGV("postAppSpecialize: proc=%s scoped=%d", proc.c_str(), scoped_mode);
 
         rkp_apply_ = false;
         rkp_value_.clear();
@@ -885,6 +870,22 @@ public:
                 rkp_value_ = value;
             }
         }
+        LOGV("preAppSpecialize: proc=%s scoped=%d rkp=%d", proc.c_str(), scoped_mode, rkp_apply_);
+
+        if (!scoped_mode) return;
+        const bool inMain = inScope(scope_cfg, proc);
+        const bool inDrm  = scope_cfg.motor_drm && inDrmScope(scope_cfg, proc);
+        if (!inMain && !inDrm && !rkp_apply_) {
+            api->setOption(zygisk::DLCLOSE_MODULE_LIBRARY);
+            return;
+        }
+        reloadConfigIfChanged();
+    }
+
+    void postAppSpecialize(const zygisk::AppSpecializeArgs* args) override {
+        refreshEnv();
+        const std::string proc = niceName(args);
+        LOGV("postAppSpecialize: proc=%s scoped=%d rkp=%d", proc.c_str(), scoped_mode, rkp_apply_);
 
         if (scoped_mode) {
             const bool inMain = inScope(scope_cfg, proc);
