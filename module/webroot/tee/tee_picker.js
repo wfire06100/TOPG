@@ -16,10 +16,10 @@ function updateEntry(text,pkg,mode){
  return lines.join('\n');
 }
 window.TOPGTeeTargetDraft=Object.freeze({entries,updateEntry});
-let serial=0;
-const quote=s=>"'"+String(s).replace(/'/g,"'\\''")+"'";
-const encode=s=>{let binary='';for(const n of new TextEncoder().encode(s))binary+=String.fromCharCode(n);return btoa(binary);};
-function root(cmd){return new Promise((resolve,reject)=>{const cb='tee_picker_'+Date.now()+'_'+(++serial);window[cb]=(code,out,err)=>{delete window[cb];code===0?resolve(out||''):reject(new Error(err||out||String(code)));};try{ksu.exec(cmd,'{}',cb);}catch(e){delete window[cb];reject(e);}});}
+const common=window.TOPGTeeCommon;
+if(!common)throw new Error('TEE shared helpers failed to load');
+const quote=common.quote;
+function root(command){return common.exec(command);}
 function mount(){
  const open=get('tee-app-load'),panel=get('tee-tab');if(!open||!panel?.dataset.layoutReady||open.dataset.newPicker)return false;
  open.dataset.newPicker='1';open.dataset.i18n='tee_picker_open';
@@ -72,9 +72,9 @@ function mount(){
  async function load(){
   if(state.loaded||state.loading)return;
   state.loading=true;message.textContent=t('tee_picker_loading');
-  try{const out=await root("set -e; printf '__USER__\\n'; pm list packages -3 --user 0; printf '__SYSTEM__\\n'; pm list packages -s --user 0");let group=null;for(const line of out.split('\n')){if(line==='__USER__'){group=state.user;continue;}if(line==='__SYSTEM__'){group=state.system;continue;}const pkg=line.replace(/^package:/,'').trim();if(group&&pkgPattern.test(pkg)&&!/[!?]$/.test(pkg))group.add(pkg);}state.loaded=true;message.textContent='';render();}catch(e){message.textContent=String(e);}finally{state.loading=false;}
+  try{const out=await root("set -e; printf '__USER__\\n'; pm list packages -3 --user 0; printf '__SYSTEM__\\n'; pm list packages -s --user 0");let group=null;for(const line of out.split('\n')){if(line==='__USER__'){group=state.user;continue;}if(line==='__SYSTEM__'){group=state.system;continue;}const pkg=line.replace(/^package:/,'').trim();if(group&&pkgPattern.test(pkg)&&!/[!?]$/.test(pkg))group.add(pkg);}state.loaded=true;message.textContent='';render();}catch(e){common.notify(message,common.message(e),'error');}finally{state.loading=false;}
  }
- open.onclick=async()=>{if(state.saving)return;const session=++state.session;state.targetReady=false;state.draft=editor.value;q('[data-save]').disabled=true;q('[data-search]').value='';state.limit=50;message.textContent='';I18N.apply(dialog);I18N.apply(modeDialog);show(dialog);render();if(!state.draft&&!dirty){try{const text=await root('sh /data/adb/modules/COPG-VD/tee/tee_manager.sh read-target');if(session!==state.session)return;state.draft=text;state.targetReady=true;}catch(e){if(session!==state.session)return;message.textContent=String(e);}}else state.targetReady=true;if(session!==state.session)return;q('[data-save]').disabled=!state.targetReady;render();await load();};
+ open.onclick=async()=>{if(state.saving)return;const session=++state.session;state.targetReady=false;state.draft=editor.value;q('[data-save]').disabled=true;q('[data-search]').value='';state.limit=50;message.textContent='';I18N.apply(dialog);I18N.apply(modeDialog);show(dialog);render();if(!state.draft&&!dirty){try{const text=await root('sh /data/adb/modules/COPG-VD/tee/tee_manager.sh read-target');if(session!==state.session)return;state.draft=text;state.targetReady=true;}catch(e){if(session!==state.session)return;common.notify(message,common.message(e),'error');}}else state.targetReady=true;if(session!==state.session)return;q('[data-save]').disabled=!state.targetReady;render();await load();};
  for(const b of dialog.querySelectorAll('[data-close]'))b.onclick=close;
  dialog.addEventListener('cancel',e=>{e.preventDefault();close();});
  modeDialog.addEventListener('cancel',e=>{e.preventDefault();closeMode();});
@@ -83,7 +83,7 @@ function mount(){
  for(const b of modeDialog.querySelectorAll('[data-mode]'))b.onclick=()=>{if(state.modePkg)state.draft=updateEntry(state.draft,state.modePkg,b.dataset.mode);closeMode();render();};
  for(const b of dialog.querySelectorAll('[data-filter]'))b.onclick=()=>{state.filter=b.dataset.filter;state.limit=50;render();};
  q('[data-search]').oninput=()=>{state.limit=50;render();};q('[data-more]').onclick=()=>{state.limit+=50;render();};
- q('[data-save]').onclick=async()=>{if(state.saving||!state.targetReady)return;state.saving=true;open.disabled=true;q('[data-save]').disabled=true;const draft=state.draft;try{await root('sh /data/adb/modules/COPG-VD/tee/tee_manager.sh save-target '+quote(encode(draft)));editor.value=draft;dirty=true;editor.dispatchEvent(new Event('input',{bubbles:true}));get('tee-output').textContent=t('tee_done');close();}catch(e){message.textContent=String(e);}finally{state.saving=false;open.disabled=false;q('[data-save]').disabled=false;}};
+ q('[data-save]').onclick=async()=>{if(state.saving||!state.targetReady)return;state.saving=true;open.disabled=true;q('[data-save]').disabled=true;const draft=state.draft;try{await common.withLoading([open,q('[data-save]')],()=>root('sh /data/adb/modules/COPG-VD/tee/tee_manager.sh save-target '+quote(encode(draft))));editor.value=draft;dirty=true;editor.dispatchEvent(new Event('input',{bubbles:true}));get('tee-output').textContent=t('tee_done');close();}catch(e){common.notify(message,common.message(e),'error');}finally{state.saving=false;open.disabled=false;q('[data-save]').disabled=false;}};
  I18N.apply(panel);return true;
 }
 const style=document.createElement('link');style.rel='stylesheet';style.href='tee/tee_picker.css';document.head.append(style);
