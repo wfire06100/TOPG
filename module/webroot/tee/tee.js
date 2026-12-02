@@ -3,10 +3,9 @@
 'use strict';
 const cli='/data/adb/modules/COPG-VD/tee/tee_manager.sh';
 const enc=s=>{let x='';for(const c of new TextEncoder().encode(s))x+=String.fromCharCode(c);return btoa(x);};
-const quote=s=>"'"+String(s).replace(/'/g,"'\\''")+"'";
-let sequence=0,pending=Promise.resolve();
-function execute(command){return new Promise((resolve,reject)=>{const callback='topg_tee_'+Date.now()+'_'+(++sequence);window[callback]=(code,stdout,stderr)=>{delete window[callback];if(code===0||code==='0')resolve(stdout||'');else reject(new Error([stdout,stderr].filter(Boolean).join('\n')||'Command failed: '+code));};try{if(typeof ksu==='undefined'||typeof ksu.exec!=='function')throw new Error('Root bridge unavailable');ksu.exec(command,'{}',callback);}catch(e){delete window[callback];reject(e);}});}
-function run(action,...args){const next=pending.then(()=>execute('sh '+quote(cli)+' '+[action,...args].map(quote).join(' ')));pending=next.catch(()=>undefined);return next;}
+const common=window.TOPGTeeCommon;
+if(!common)throw new Error('TEE shared helpers failed to load');
+const run=(action,...args)=>common.run(cli,action,...args);
 function normalizeEndpoint(value){let u=String(value).trim().split('#')[0].replace(/\/$/,'');if(!u)u='http://evoker.qzz.io/key';if(/^https?:\/\/evoker\.qzz\.io(?:\/keys)?$/.test(u))u=u.replace(/\/keys$/,'')+'/key';return u;}
 function parseSettings(raw){const values={};for(const line of String(raw).split(/\r?\n/)){const i=line.indexOf('=');if(i>0)values[line.slice(0,i).trim()]=line.slice(i+1).trim();}if(!['auto','personal'].includes(values.mode)||values.endpoint===undefined)throw new Error('Invalid persisted keybox settings');return {mode:values.mode,endpoint:values.endpoint};}
 function init(){
@@ -25,7 +24,7 @@ function init(){
   try{await run('configure',mode,enc(endpoint));wrote=true;const s=await readSettings();if(s.mode!==mode||s.endpoint!==endpoint)throw new Error('Keybox settings verification failed');return t('tee_done');}
   catch(e){if(!wrote&&lastSettings)applySettings(lastSettings);else{settingsLoaded=false;lastSettings=null;el('tee-source').selectedIndex=-1;guard();}throw e;}
  }
- async function act(fn){if(busy)return;busy=true;const prior=Array.from(panel.querySelectorAll('button')).map(b=>[b,b.disabled]);prior.forEach(([b])=>b.disabled=true);guard();out.textContent=t('ui_019');try{out.textContent=await fn()||t('tee_done');}catch(e){out.textContent=String(e);}finally{busy=false;prior.forEach(([b,disabled])=>b.disabled=disabled);guard();}}
+ async function act(fn){if(busy)return;busy=true;guard();try{const result=await common.withLoading(panel.querySelectorAll('button'),async()=>{out.textContent=t('ui_019');return fn();});common.notify(out,result||t('tee_done'),'success');}catch(e){common.notify(out,common.message(e),'error');}finally{busy=false;guard();}}
  async function status(){await readSettings();return run('status');}
  btn.addEventListener('click',e=>{e.stopImmediatePropagation();box.querySelectorAll('.tab-content').forEach(x=>x.classList.remove('active'));nav.querySelectorAll('.tab-btn').forEach(x=>x.classList.remove('active'));panel.classList.add('active');btn.classList.add('active');const bar=el('device-savebar');if(bar)bar.style.display='none';act(status);},true);
  el('tee-refresh').onclick=()=>act(status);
@@ -45,7 +44,6 @@ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',
 })();
 (function(){
 'use strict';
-const script=document.createElement('script');script.src='tee/tee_layout.js';document.head.append(script);
-const schedule=document.createElement('script');schedule.src='tee/tee_schedule.js';document.head.append(schedule);
-const rkp=document.createElement('script');rkp.src='tee/tee_rkp.js';document.head.append(rkp);
+function load(src){return new Promise((resolve,reject)=>{const script=document.createElement('script');script.src=src;script.onload=resolve;script.onerror=()=>reject(new Error('Failed to load '+src));document.head.append(script);});}
+load('tee/tee_common.js').then(()=>load('tee/tee_layout.js')).then(()=>load('tee/tee_schedule.js')).then(()=>load('tee/tee_rkp.js')).catch(error=>{const output=document.getElementById('tee-output');if(window.TOPGTeeCommon)window.TOPGTeeCommon.notify(output,window.TOPGTeeCommon.message(error),'error');else if(output)output.textContent=String(error);});
 })();
