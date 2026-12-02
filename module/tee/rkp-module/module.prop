@@ -1,6 +1,6 @@
 id=COPG-VD-RKP
-name=TOPG RKP
+name=RKP-Mfr-Auto-Match
 version=v1.0.0
 versionCode=1
-author=wfire06100; RKP matching: Najip
-description=Zygisk component of the TOPG RKP spoof. Installed and managed by TOPG.
+author=Najip; TOPG integration: wfire06100
+description=RKP manufacturer matching Zygisk component. Installed and managed by TOPG.
