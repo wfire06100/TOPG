@@ -11,6 +11,7 @@ const X={
 const tr=(key,fallback)=>typeof t==='function'?t(key):fallback;
 const get=id=>document.getElementById(id);
 const pkgPattern=/^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$/;
+const enc=s=>{let x='';for(const c of new TextEncoder().encode(s))x+=String.fromCharCode(c);return btoa(x);};
 const common=window.TOPGTeeCommon;
 if(!common)throw new Error('TEE shared helpers failed to load');
 const run=(action,...args)=>common.run(cli,action,...args);
@@ -71,7 +72,7 @@ function mount(){
   targets=parseList(await run('read-targets'));
   const draft=new Set(targets);
   let pkgs=[];
-  try{const out=await shell("pm list packages 2>/dev/null | sed 's/package://' | sort");pkgs=out.split('\n').map(s=>s.trim()).filter(p=>pkgPattern.test(p));}catch(e){}
+  try{const out=await common.exec("pm list packages -3 --user 0 2>/dev/null | sed 's/package://' | sort");pkgs=out.split('\n').map(s=>s.trim()).filter(p=>pkgPattern.test(p));}catch(e){common.notify(statusEl,X.err+' : '+common.message(e),'error');}
   for(const p of draft)if(!pkgs.includes(p))pkgs.unshift(p);
   const overlay=document.createElement('div');overlay.className='popup scope-apps-popup';overlay.style.display='flex';
   overlay.innerHTML='<div class="popup-content"><div class="modal-header"><h3></h3></div><input type="text" class="scope-app-filter"><div class="popup-body scope-app-list"></div><div class="popup-footer"><button class="action-btn scope-apps-save"></button><button class="cancel-btn scope-apps-cancel"></button></div></div>';
