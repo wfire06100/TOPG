@@ -10,7 +10,7 @@ import zipfile
 from pathlib import Path
 
 EN = {
- 'tee_title':'Tee', 'tee_policy':'COPG-VD controls boot properties and security patches.',
+ 'tee_error_bridge':'Root bridge unavailable', 'tee_error_unknown':'Unknown error', 'tee_boot_reset_done':'Boot hash reset. Reset the key in Attestation Key, then run a new attestation.', 'tee_rkp_title':'RKP spoof', 'tee_rkp_enable':'RKP spoof', 'tee_rkp_hint':'Manufacturer matched to the active keybox in the chosen apps (map[3])', 'tee_rkp_off':'Disabled.', 'tee_rkp_nokb':'No active keybox.', 'tee_rkp_nork':'The keybox has no RKP manufacturer: nothing is changed.', 'tee_rkp_on':'Keybox manufacturer', 'tee_rkp_wl':'Target apps', 'tee_rkp_filter':'Filter', 'tee_rkp_close':'Close', 'tee_rkp_save':'Save', 'tee_rkp_saved':'Saved', 'tee_rkp_err':'Failed', 'tee_title':'Tee', 'tee_policy':'COPG-VD controls boot properties and security patches.',
  'tee_refresh':'Refresh status', 'tee_keybox':'Keybox', 'tee_personal':'Personal keybox (protected)',
  'tee_auto_update':'Automatic updates', 'tee_endpoint':'Mirror base URL (BASE/key returns base64 XML)',
  'tee_network':'Updates run after boot and every six hours. Prefer a trusted HTTPS mirror; HTTP is unauthenticated. XML structure checks do not prove validity or non-revocation.',
@@ -22,7 +22,7 @@ EN = {
  'ui_about_callout':'This WebUI runs locally. Optional profile and keybox updates use the network.'
 }
 FR = {
- 'tee_title':'Tee', 'tee_policy':'COPG-VD gère les propriétés de démarrage et les correctifs de sécurité.',
+ 'tee_error_bridge':'Pont root indisponible', 'tee_error_unknown':'Erreur inconnue', 'tee_boot_reset_done':'Boot hash réinitialisé. Réinitialisez la clé dans Attestation Key, puis lancez une nouvelle attestation.', 'tee_rkp_title':'Usurpation RKP', 'tee_rkp_enable':'Usurpation RKP', 'tee_rkp_hint':'Fabricant aligné sur la keybox active dans les applications choisies (map[3])', 'tee_rkp_off':'Désactivé.', 'tee_rkp_nokb':'Aucune keybox active.', 'tee_rkp_nork':'La keybox ne contient pas de fabricant RKP : aucune modification.', 'tee_rkp_on':'Fabricant de la keybox', 'tee_rkp_wl':'Applications ciblées', 'tee_rkp_filter':'Filtrer', 'tee_rkp_close':'Fermer', 'tee_rkp_save':'Enregistrer', 'tee_rkp_saved':'Enregistré', 'tee_rkp_err':'Échec', 'tee_title':'Tee', 'tee_policy':'COPG-VD gère les propriétés de démarrage et les correctifs de sécurité.',
  'tee_refresh':'Actualiser l’état', 'tee_keybox':'Keybox', 'tee_personal':'Keybox personnelle protégée',
  'tee_auto_update':'Mises à jour automatiques', 'tee_endpoint':'URL de base du miroir (BASE/key renvoie du XML en base64)',
  'tee_network':'Mise à jour après démarrage puis toutes les six heures. Privilégiez un miroir HTTPS fiable : HTTP n’est pas authentifié. Le contrôle XML ne garantit ni validité ni non-révocation.',
@@ -71,9 +71,8 @@ def assemble(root,engine,upstream,out):
  if '/data/adb/tricky_store' not in s: raise RuntimeError('Missing security-patch anchor')
  service.write_text(s.replace('/data/adb/tricky_store','/data/adb/COPG-VD/tee').replace('u:object_r:trickystore_data_file:s0','u:object_r:adb_data_file:s0')+'\nsh "$MODDIR/tee/tee_manager.sh" boot >> /data/adb/COPG-VD/tee-boot.log 2>&1\n')
  with (out/'sepolicy.rule').open('a') as f: f.write('\n# TEESimulator-RS component\n'+policy+'\nallow keystore adb_data_file dir { search getattr open read write add_name remove_name }\nallow keystore system_file dir search\n')
- once(web/'index.html','</body>','<script src="tee/tee.js" defer></script>\n</body>')
+ once(web/'index.html','</body>','<script src="tee/tee_common.js" defer></script>\n<script src="tee/tee.js" defer></script>\n</body>')
  html=(web/'index.html').read_text().replace('<title>COPG-VD</title>','<title>TOPG</title>').replace('>COPG-VD <span','>TOPG <span')
- html=html.replace('</body>','<script src="tee/tee_picker.js" defer></script>\n</body>')
  (web/'index.html').write_text(html)
  with (web/'lang/en.js').open('a') as f: f.write('\nObject.assign(window.__I18N_EN, '+json.dumps(EN,ensure_ascii=False)+');\n')
  for lang,extra in [('en',EN),('fr',FR)]:
@@ -91,7 +90,7 @@ def assemble(root,engine,upstream,out):
  (out/'zygisk').mkdir(exist_ok=True)
  for abi in ('arm64-v8a','armeabi-v7a','x86_64'): shutil.copy(root/'zygisk/build'/abi/'libspoof.so',out/'zygisk'/(abi+'.so'))
  for p in out.rglob('*.sh'): subprocess.run(['sh','-n',str(p)],check=True)
- for name in ('tee.js','tee_layout.js','tee_apps.js','tee_picker.js'): subprocess.run(['node','--check',str(web/'tee'/name)],check=True)
+ for name in ('tee.js','tee_common.js','tee_layout.js','tee_apps.js','tee_picker.js','tee_schedule.js','tee_rkp.js'): subprocess.run(['node','--check',str(web/'tee'/name)],check=True)
  subprocess.run(['node',str(root/'tests/tee-layout-detachment.test.cjs')],check=True)
  subprocess.run(['node',str(root/'tests/tee-picker-targets.test.cjs'),str(web/'tee/tee_picker.js')],check=True)
  for p in [*out.glob('*.sh'),tee/'tee_manager.sh',out/'META-INF/com/google/android/update-binary']: p.chmod(0o755)

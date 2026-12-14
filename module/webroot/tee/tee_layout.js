@@ -1,6 +1,8 @@
 /* Copyright (C) 2026 wfire06100; SPDX-License-Identifier: Apache-2.0 */
 (function () {
 'use strict';
+const common=window.TOPGTeeCommon;
+if(!common)throw new Error('TEE shared helpers failed to load');
 const get = id => document.getElementById(id);
 function mount() {
  const panel=get('tee-tab');
@@ -31,6 +33,45 @@ function mount() {
  const reset=get('tee-reset');
  if(reset)reset.classList.add('tee-danger');
  diagnostics.append(actions(get('tee-logs'),reset));
+ const bootReset=document.createElement('button');
+ bootReset.id='tee-reset-boot-hash';bootReset.type='button';bootReset.className='action-btn';
+ bootReset.textContent='Reset boot hash';
+ bootReset.style.cssText='width:100%;background:rgba(255,145,0,.16);color:#ff9800;border:1px solid #ff9800;box-shadow:0 0 10px rgba(255,145,0,.22),inset 0 0 8px rgba(255,145,0,.08)';
+ const bootResult=document.createElement('p');bootResult.setAttribute('role','status');bootResult.setAttribute('aria-live','polite');bootResult.hidden=true;
+ diagnostics.append(actions(bootReset),bootResult);
+ let bootConfirmOpen=false;
+ function confirmBootHash(){
+  return new Promise(resolve=>{
+   const overlay=document.createElement('div');
+   overlay.style.cssText='position:fixed;inset:0;z-index:2147483647;background:rgba(0,0,0,.65);display:flex;align-items:center;justify-content:center;padding:20px;box-sizing:border-box';
+   const box=document.createElement('div');
+   box.setAttribute('role','dialog');box.setAttribute('aria-modal','true');box.setAttribute('aria-labelledby','tee-boot-confirm-title');box.setAttribute('aria-describedby','tee-boot-confirm-fr tee-boot-confirm-en');
+   box.style.cssText='background:#424242;color:#fff;width:100%;max-width:360px;max-height:85vh;overflow:auto;padding:20px;box-sizing:border-box;border-radius:3px;box-shadow:0 8px 28px #0008;font:14px/1.4 sans-serif';
+   const title=document.createElement('h2');title.id='tee-boot-confirm-title';title.textContent='Boot hash reset';title.style.cssText='font-size:18px;margin:0 0 16px';
+   const fr=document.createElement('p');fr.id='tee-boot-confirm-fr';fr.lang='fr';fr.textContent='Réinitialiser le boot hash enregistré ? Corrige une discordance avec ro.boot.vbmeta.digest sur certains appareils. Les clés persistantes sont conservées. Ensuite, réinitialisez la clé dans Attestation Key et relancez une attestation.';
+   const en=document.createElement('p');en.id='tee-boot-confirm-en';en.lang='en';en.textContent='Reset the saved boot hash? Fixes a mismatch with ro.boot.vbmeta.digest on some devices. Persistent keys are kept. Afterwards, reset the key in Attestation Key and run a new attestation.';
+   const row=document.createElement('div');row.style.cssText='display:flex;justify-content:flex-end;gap:12px;margin-top:20px';
+   const cancel=document.createElement('button'),ok=document.createElement('button');
+   cancel.type=ok.type='button';cancel.textContent='Annuler / Cancel';ok.textContent='OK';
+   for(const button of [cancel,ok])button.style.cssText='background:transparent;border:0;color:#b4c5ff;padding:10px;min-height:44px;font:inherit;cursor:pointer';
+   const previous=document.activeElement;
+   const close=accepted=>{document.removeEventListener('keydown',keys,true);overlay.remove();bootConfirmOpen=false;if(previous&&typeof previous.focus==='function')previous.focus();resolve(accepted);};
+   const keys=e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();close(false);}else if(e.key==='Tab'){e.preventDefault();(document.activeElement===cancel?ok:cancel).focus();}};
+   cancel.onclick=()=>close(false);ok.onclick=()=>close(true);
+   row.append(cancel,ok);box.append(title,fr,en,row);overlay.append(box);document.body.append(overlay);document.addEventListener('keydown',keys,true);cancel.focus();
+  });
+ }
+ bootReset.onclick=async()=>{
+  if(bootReset.disabled||bootConfirmOpen)return;
+  bootConfirmOpen=true;
+  if(!await confirmBootHash()){bootConfirmOpen=false;return;}
+  bootReset.disabled=true;bootResult.hidden=false;
+  common.withLoading([bootReset],()=>common.exec("sh -c 'test $(id -u) = 0 && rm -f /data/adb/COPG-VD/tee/boot_hash.bin && test ! -e /data/adb/COPG-VD/tee/boot_hash.bin'"))
+   .then(()=>common.notify(bootResult,t('tee_boot_reset_done'),'success'))
+   .catch(error=>common.notify(bootResult,common.message(error),'error'))
+   .finally(()=>{bootReset.disabled=false;});
+ };
+
  root.replaceChildren(status,keybox,targets,schedule,diagnostics);
  if(existingApps)appSlot.append(existingApps);
  get('tee-target').rows=8;
