@@ -4,14 +4,15 @@
 #  Spoof your device fingerprint and build: Zygisk, KernelSU/APatch/Magisk.
 #
 #  Copyright (C) 2026  VD171
-#  SPDX-License-Identifier: Apache-2.0
+#  SPDX-License-Identifier: AGPL-3.0-or-later
 #  Fork by VD171.
 #
-#  Licensed under the Apache License, Version 2.0; you may obtain a copy at
-#  http://www.apache.org/licenses/LICENSE-2.0
+#  Free software under the GNU AGPL v3 or later. NETWORK COPYLEFT: run a
+#  modified version, even as a service, and you MUST offer its source.
 #
 #  Site           : https://vd171.ru
 #  Site           : https://vd.priv8.ru
+#  Site           : https://vd171.github.io/VD-Modules/
 #  Source         : https://github.com/VD171/COPG-VD
 #  GitHub         : @VD171 https://github.com/VD171
 #  XDA-Developers : @VD171 https://xdaforums.com/m/vd171.4699873/
@@ -52,7 +53,7 @@ migrate_data_dir() {
                 "/data/adb/COPG-VD.update.state|$STATE_FILE" \
                 "/data/adb/COPG-VD.update.log|$LOG_FILE"; do
         old=${pair%%|*}; new=${pair##*|}
-        [ -f "$old" ] && { [ -e "$new" ] || mv -f "$old" "$new" 2>/dev/null; rm -f "$old" 2>/dev/null; }
+        [ -f "$old" ] && { [ -e "$new" ] || mv -f "$old" "$new" 2>/dev/null; [ -e "$new" ] && rm -f "$old" 2>/dev/null; }
     done
     rm -f /data/adb/.COPG-VD.update.* 2>/dev/null
     [ -f "$LOG_FILE" ] || : > "$LOG_FILE" 2>/dev/null
@@ -96,30 +97,38 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Android's CA store, for curl to validate the server certificate.
+ca_path() {
+    for _d in /system/etc/security/cacerts /apex/com.android.conscrypt/cacerts; do
+        [ -d "$_d" ] && { echo "$_d"; return 0; }
+    done
+}
+# curl validates TLS (with --capath); busybox wget does NOT, so it is a last resort
+# (the feed is unauthenticated there until the dataset itself is signed). Prefer curl.
 find_downloader() {
+    command -v curl >/dev/null 2>&1 && echo curl && return 0
     for bb in /data/adb/ksu/bin/busybox /data/adb/ap/bin/busybox /data/adb/magisk/busybox \
               /data/adb/modules/busybox-ndk/system/bin/busybox; do
         [ -x "$bb" ] && echo "$bb wget" && return 0
     done
     command -v busybox >/dev/null 2>&1 && echo "busybox wget" && return 0
-    for cmd in curl wget; do
-        command -v "$cmd" >/dev/null 2>&1 && echo "$cmd" && return 0
-    done
+    command -v wget >/dev/null 2>&1 && echo wget && return 0
     return 1
 }
 
 download() {
+    _ca=$(ca_path)
     case "$DOWNLOADER" in
-        curl) curl -fsSL --max-time 60 -o "$TMP_FILE" "$REMOTE_URL" 2>/dev/null ;;
+        curl) curl -fsSL --max-time 60 ${_ca:+--capath "$_ca"} -o "$TMP_FILE" "$REMOTE_URL" 2>/dev/null ;;
         wget) wget -q -T 60 -O "$TMP_FILE" "$REMOTE_URL" 2>/dev/null ;;
         *)    $DOWNLOADER -q -T 60 -O "$TMP_FILE" "$REMOTE_URL" 2>/dev/null ;;
     esac
 }
 
 download_to() {
-    _u="$1"; _o="$2"; DL_INFO=""
+    _u="$1"; _o="$2"; DL_INFO=""; _ca=$(ca_path)
     case "$DOWNLOADER" in
-        curl) DL_INFO=$(curl -fsSL --max-time 60 -w 'http=%{http_code}' -o "$_o" "$_u" 2>/dev/null); _rc=$?
+        curl) DL_INFO=$(curl -fsSL --max-time 60 ${_ca:+--capath "$_ca"} -w 'http=%{http_code}' -o "$_o" "$_u" 2>/dev/null); _rc=$?
               [ "$_rc" -ne 0 ] && DL_INFO="${DL_INFO} curl=$_rc" ;;
         wget) wget -q -T 60 -O "$_o" "$_u" 2>/dev/null; _rc=$?
               [ "$_rc" -ne 0 ] && DL_INFO="wget=$_rc" ;;
@@ -127,6 +136,52 @@ download_to() {
               [ "$_rc" -ne 0 ] && DL_INFO="dl=$_rc" ;;
     esac
     [ -s "$_o" ]
+}
+
+# --- feed signature (detached ed25519, same chain as the VDLU module feed) ---------------------------
+# A fetched profile is applied only if it carries a valid signature from the release key. The signature
+# is base64(ed25519_sign(sha256_hex(content))) in "<key_id>:<sig>" form, verified with the embedded
+# ed25519-mini + keyring/<key_id>.pub (raw 32 bytes) - no openssl on-device. See the design doc.
+# REQUIRE_FEED_SIG is 1 (fail-closed): the feeds publish a detached .sig and a fetch with no signature
+# or a bad one is refused, so a tampered fingerprint profile is never applied. FEED_KEY_ID pins the feed
+# to its OWN dedicated key - not the module-release key vd-2026, so a compromise of one key never forges
+# the other (separation of concerns).
+REQUIRE_FEED_SIG="${REQUIRE_FEED_SIG:-1}"
+FEED_KEY_ID="fp-victorgabriel7dev-buildprop-v1"
+
+find_mini() {
+    _h="$MODDIR/vdlu"
+    [ -x "$_h/ed25519-mini" ] && { echo "$_h/ed25519-mini"; return 0; }
+    _a=$(getprop ro.product.cpu.abi 2>/dev/null)
+    [ -n "$_a" ] && [ -x "$_h/verify/$_a/ed25519-mini" ] && { echo "$_h/verify/$_a/ed25519-mini"; return 0; }
+    for _d in "$_h"/verify/*/ed25519-mini; do [ -x "$_d" ] && { echo "$_d"; return 0; }; done
+    return 1
+}
+
+verify_feed_sig() {   # <content_file> <sig_file> -> rc 0 if the detached signature is valid
+    _f="$1"; _s="$2"
+    [ -s "$_s" ] || { log "feed signature missing"; return 1; }
+    _line=$(cat "$_s"); _kid=${_line%%:*}; _sb64=${_line#*:}
+    [ "$_kid" = "$FEED_KEY_ID" ] || { log "feed sig: key_id '$_kid' is not the feed key ($FEED_KEY_ID)"; return 1; }
+    [ -n "$_sb64" ] && [ "$_sb64" != "$_line" ] || { log "feed sig: malformed"; return 1; }
+    _pub="$MODDIR/vdlu/keyring/$_kid.pub"
+    [ -f "$_pub" ] && [ "$(wc -c <"$_pub" 2>/dev/null || echo 0)" -eq 32 ] || { log "feed sig: no 32B keyring for $_kid"; return 1; }
+    _mini=$(find_mini) || { log "feed sig: ed25519-mini not found"; return 1; }
+    _hex=$(sha256sum "$_f" | cut -d' ' -f1)
+    _td=$(mktemp -d "${TMPDIR:-/data/local/tmp}/fpsig.XXXXXX" 2>/dev/null || mktemp -d)
+    printf '%s' "$_hex" > "$_td/msg"
+    printf '%s' "$_sb64" | base64 -d > "$_td/sig" 2>/dev/null
+    if [ "$(wc -c <"$_td/sig" 2>/dev/null || echo 0)" -eq 64 ] && "$_mini" "$_pub" "$_td/msg" "$_td/sig" >/dev/null 2>&1; then
+        rm -rf "$_td"; return 0
+    fi
+    rm -rf "$_td"; log "feed signature REJECTED"; return 1
+}
+
+require_sig() {   # <content_file> <content_url> -> rc 0 if ok or not required; rc 1 if required and bad
+    [ "$REQUIRE_FEED_SIG" = 1 ] || return 0
+    _st="$1.sig.tmp"
+    download_to "$2.sig" "$_st" || { log "feed: signature unavailable for $(basename "$2")"; rm -f "$_st"; return 1; }
+    verify_feed_sig "$1" "$_st"; _vr=$?; rm -f "$_st"; return $_vr
 }
 
 FETCH_BASE_URL="https://raw.githubusercontent.com/VictorGabriel7Dev/build.prop/main"
@@ -249,15 +304,64 @@ normalize_if_minified() {
     rm -f "$TMP_FILE.norm"
 }
 
+# Always rewrite the config into the canonical, string-aware pretty form before a merge. This is what
+# makes the line-based field merge below safe on ANY input: after this, the "<id>": { block opener is on
+# one line and brace depth is balanced, with any "{"/"}" that lives inside a string value left untouched.
+# It replaces the file only when the result still holds the module block; a file that normalize_json
+# cannot round-trip (truly malformed JSON) is left as-is for the merge and its write-guard to reject
+# rather than silently corrupting the user's config.
+canonicalize_config() {
+    [ -f "$1" ] && [ -n "$AWK" ] || return 0
+    normalize_json "$1" > "$TMP_FILE.norm" 2>/dev/null
+    [ -s "$TMP_FILE.norm" ] && grep -q "\"$MODULE_ID\"[[:space:]]*:[[:space:]]*{" "$TMP_FILE.norm" \
+        && cp "$TMP_FILE.norm" "$1"
+    rm -f "$TMP_FILE.norm"
+}
+
+# Robust JSON path: do the config edit with a real parser (org.json) in the bundled dex, run as root
+# via app_process. This replaces the fragile awk field merge for any VALID config layout.
+# It writes a candidate to a temp; this function validates (module block present) + backs up + commits.
+# Returns non-zero if the dex is absent, app_process cannot start, the config does not parse, or the
+# output is bad - the callers then fall through to the proven awk path, so this can only help.
+#   _fp_dex <verb> <target> [extra args...]   (verb: merge-fp | drop-ver)
+_fp_dex() {
+    _verb="$1"; _tgt="$2"; shift 2
+    _D=/data/adb/modules/COPG-VD/etc/copgvd_scope.dex
+    [ -f "$_D" ] || return 1
+    _out="$TMP_FILE.dex"
+    rm -f "$_out"
+    (
+        if [ -z "$BOOTCLASSPATH" ]; then
+            _S=$(pgrep system_server 2>/dev/null | head -1)
+            # quote each KEY=VAL (no word-split/glob); here-doc keeps the exports in this subshell
+            while IFS= read -r _kv; do [ -n "$_kv" ] && export "$_kv"; done <<EOF
+$(cat /proc/"$_S"/environ 2>/dev/null | tr '\0' '\n' | grep -E '^(BOOTCLASSPATH|DEX2OATBOOTCLASSPATH|SYSTEMSERVERCLASSPATH|ANDROID_ART_ROOT|ANDROID_I18N_ROOT|ANDROID_TZDATA_ROOT|ANDROID_DATA|ANDROID_ROOT)=')
+EOF
+        fi
+        LD_LIBRARY_PATH= app_process -Djava.class.path="$_D" /system/bin com.vd171.copgvd.Scope "$_verb" "$_tgt" "$MODULE_ID" "$_out" "$@" >/dev/null 2>&1
+    )
+    [ -s "$_out" ] || return 1
+    tr -d '\n' < "$_out" | grep -q "\"$MODULE_ID\"[[:space:]]*:[[:space:]]*{" || { rm -f "$_out"; return 1; }
+    cp -f "$_tgt" "$_tgt.bak" 2>/dev/null
+    mv -f "$_out" "$_tgt" || { rm -f "$_out"; return 1; }
+    chmod 0644 "$_tgt" 2>/dev/null
+    chcon u:object_r:system_file:s0 "$_tgt" 2>/dev/null
+    rm -f "$_out"
+    return 0
+}
+
 write_fields() {
     target="$1"
+    _fp_dex merge-fp "$target" && return 0
     [ -n "$AWK" ] || { log "no awk available"; return 1; }
-    normalize_if_minified "$target"
+    canonicalize_config "$target"
     $AWK -v id="$MODULE_ID" -v keys="$FIELDS" -v src="$COPG_V_SOURCE" '
-        function depth_of(s,   i, ch, d) {
-            d = 0
+        function depth_of(s,   i, ch, d, instr, esc) {
+            d = 0; instr = 0; esc = 0
             for (i = 1; i <= length(s); i++) {
                 ch = substr(s, i, 1)
+                if (instr) { if (esc) esc = 0; else if (ch == "\\") esc = 1; else if (ch == "\"") instr = 0; continue }
+                if (ch == "\"") { instr = 1; continue }
                 if (ch == "{") d++
                 else if (ch == "}") d--
             }
@@ -313,7 +417,7 @@ write_fields() {
         { log "refusing to write a broken file over $target"; return 1; }
 
     cp -f "$target" "$target.bak" 2>/dev/null
-    cat "$TMP_FILE.new" > "$target" || return 1
+    mv -f "$TMP_FILE.new" "$target" || return 1
     chmod 0644 "$target" 2>/dev/null
     chcon u:object_r:system_file:s0 "$target" 2>/dev/null
     return 0
@@ -321,12 +425,17 @@ write_fields() {
 
 drop_version_fields() {
     target="$1"
+    # shellcheck disable=SC2086
+    _fp_dex drop-ver "$target" $VERSION_FIELDS && return 0
     [ -n "$AWK" ] || return 1
+    canonicalize_config "$target"
     $AWK -v id="$MODULE_ID" -v keys="$VERSION_FIELDS" '
-        function depth_of(s,   i, ch, d) {
-            d = 0
+        function depth_of(s,   i, ch, d, instr, esc) {
+            d = 0; instr = 0; esc = 0
             for (i = 1; i <= length(s); i++) {
                 ch = substr(s, i, 1)
+                if (instr) { if (esc) esc = 0; else if (ch == "\\") esc = 1; else if (ch == "\"") instr = 0; continue }
+                if (ch == "\"") { instr = 1; continue }
                 if (ch == "{") d++; else if (ch == "}") d--
             }
             return d
@@ -343,7 +452,7 @@ drop_version_fields() {
     [ -s "$TMP_FILE.new" ] || return 1
     grep -q "\"$MODULE_ID\"[[:space:]]*:[[:space:]]*{" "$TMP_FILE.new" || return 1
     cp -f "$target" "$target.bak" 2>/dev/null
-    cat "$TMP_FILE.new" > "$target" || return 1
+    mv -f "$TMP_FILE.new" "$target" || return 1
     chmod 0644 "$target" 2>/dev/null
     chcon u:object_r:system_file:s0 "$target" 2>/dev/null
     return 0
@@ -604,10 +713,112 @@ existing_targets() {
 fetch_remote() {
     DOWNLOADER=$(find_downloader) || { log "no curl/wget/busybox available"; return 1; }
     download || { log "download failed ($REMOTE_URL)"; return 1; }
+    require_sig "$TMP_FILE" "$REMOTE_URL" || return 1
     validate_remote || return 1
     return 0
 }
 
+compare() {
+    TARGETS=$(existing_targets)
+    [ -n "$TARGETS" ] || { log "no config file found in: $CONFIG_PATHS"; return 3; }
+    for path in $TARGETS; do REFERENCE="$path"; break; done
+
+    for field in $IDENTITY; do
+        local_value=$(json_get "$REFERENCE" "$field")
+        remote_value=$(json_get "$TMP_FILE" "$field")
+        if [ -n "$local_value" ] && [ "$local_value" != "$remote_value" ]; then
+            log "local $field is '$local_value', upstream is '$remote_value'"
+            return 2
+        fi
+    done
+
+    LOCAL_ID=$(json_get "$REFERENCE" ID)
+    LOCAL_INCREMENTAL=$(json_get "$REFERENCE" INCREMENTAL)
+    REMOTE_ID=$(json_get "$TMP_FILE" ID)
+    REMOTE_INCREMENTAL=$(json_get "$TMP_FILE" INCREMENTAL)
+    log "local:  $LOCAL_ID ($(json_get "$REFERENCE" SECURITY_PATCH))"
+    log "remote: $REMOTE_ID ($(json_get "$TMP_FILE" SECURITY_PATCH))"
+    [ "$LOCAL_ID" = "$REMOTE_ID" ] && [ "$LOCAL_INCREMENTAL" = "$REMOTE_INCREMENTAL" ] && return 1
+
+    case "$LOCAL_INCREMENTAL$REMOTE_INCREMENTAL" in
+        *[!0-9]*|"") log "non-numeric incremental, refusing to guess which build is newer"
+                     return 4 ;;
+    esac
+    [ "$REMOTE_INCREMENTAL" -le "$LOCAL_INCREMENTAL" ] && return 4
+    return 0
+}
+
+export_values() {
+    for field in $FIELDS; do
+        value=$(json_get "$TMP_FILE" "$field")
+        [ -n "$value" ] && sane_value "$field" "$value" || value=""
+        eval "export COPG_V_$field=\"\$value\""
+    done
+    COPG_V_SOURCE=$(json_get "$TMP_FILE" "Strings extracted from")
+    case "$COPG_V_SOURCE" in
+        https://*) : ;;
+        *) COPG_V_SOURCE="" ;;
+    esac
+    export COPG_V_SOURCE
+}
+
+apply() {
+    export_values
+    written=""
+    for target in $TARGETS; do
+        if write_fields "$target"; then
+            log "updated $target (backup at $target.bak)"
+            written="$written $target"
+        else
+            log "FAILED to update $target"
+        fi
+    done
+    [ -n "$written" ] || return 1
+
+    if [ "$(cfg_setting resetprop)" = false ]; then
+        log "resetprop is disabled, props not re-applied"
+    elif [ -f "$MODDIR/service.sh" ]; then
+        sh "$MODDIR/service.sh" --props-only >/dev/null 2>&1 &&
+            log "props re-applied" || log "could not re-apply props"
+    fi
+
+    for package in $KILL_PACKAGES; do
+        # a process wedged in D-state makes pidof (/proc scan) hang forever and ignore signals;
+        # run it detached and give up after ~8s so a boot refresh never hangs on a wedged process
+        _kpf="$TMP_FILE.kp.$package"; rm -f "$_kpf" "$_kpf.t" 2>/dev/null
+        ( pidof "$package" > "$_kpf.t" 2>/dev/null; mv -f "$_kpf.t" "$_kpf" 2>/dev/null ) & _kpp=$!
+        _kpw=0; while [ ! -f "$_kpf" ] && kill -0 "$_kpp" 2>/dev/null; do sleep 0.2; _kpw=$((_kpw + 1)); [ "$_kpw" -ge 40 ] && break; done
+        if [ ! -f "$_kpf" ]; then kill -9 "$_kpp" 2>/dev/null; rm -f "$_kpf.t"; log "pidof $package timed out (wedged /proc), skipped"; continue; fi
+        pid=$(cat "$_kpf" 2>/dev/null); rm -f "$_kpf"
+        [ -n "$pid" ] && kill -9 $pid 2>/dev/null
+    done
+    log "attestation processes killed: $KILL_PACKAGES"
+    log "reboot to apply the new build to android.os.Build"
+    return 0
+}
+
+wait_for_boot() {
+    while [ "$(getprop sys.boot_completed)" != "1" ]; do
+        sleep 5
+    done
+}
+
+already_ran_this_boot() {
+    boot_id=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+    [ -n "$boot_id" ] || return 1
+    [ -f "$STATE_FILE" ] && grep -q "^boot_id=$boot_id$" "$STATE_FILE" 2>/dev/null
+}
+
+mark_ran_this_boot() {
+    [ -n "$boot_id" ] || return 0
+    echo "boot_id=$boot_id" > "$STATE_FILE"
+    chmod 0600 "$STATE_FILE" 2>/dev/null
+}
+
+# --- TOPG: non-Tegu devices are resolved straight from the build.prop index ---------------------------
+# The upstream flow first downloads the bundled Tegu example and only then falls back to the device
+# index. A device other than tegu (e.g. bluejay) must never depend on the Tegu feed: resolve its
+# profile directly, channel auto-detected, index and profile signature-checked like every other feed.
 extract_latest_from_index() {
     _index_file="$1"
     _device="$2"
@@ -659,6 +870,7 @@ latest_prop() {
         log "could not download index.json" >&2
         return 1
     }
+    require_sig "$idx_tmp" "$_url" >&2 || { rm -f "$idx_tmp"; log "index.json signature check failed" >&2; return 1; }
 
     file=$(extract_latest_from_index "$idx_tmp" "$device" "$channel")
     rm -f "$idx_tmp"
@@ -767,7 +979,11 @@ apply_profile() {
     fi
 
     for package in $KILL_PACKAGES; do
-        pid=$(pidof "$package" 2>/dev/null)
+        _kpf="$TMP_FILE.kp.$package"; rm -f "$_kpf" "$_kpf.t" 2>/dev/null
+        ( pidof "$package" > "$_kpf.t" 2>/dev/null; mv -f "$_kpf.t" "$_kpf" 2>/dev/null ) & _kpp=$!
+        _kpw=0; while [ ! -f "$_kpf" ] && kill -0 "$_kpp" 2>/dev/null; do sleep 0.2; _kpw=$((_kpw + 1)); [ "$_kpw" -ge 40 ] && break; done
+        if [ ! -f "$_kpf" ]; then kill -9 "$_kpp" 2>/dev/null; rm -f "$_kpf.t"; log "pidof $package timed out (wedged /proc), skipped" >&2; continue; fi
+        pid=$(cat "$_kpf" 2>/dev/null); rm -f "$_kpf"
         [ -n "$pid" ] && kill -9 $pid 2>/dev/null
     done
 
@@ -786,98 +1002,7 @@ spoofed_device() {
     printf '%s\n' "$device"
 }
 
-compare() {
-    TARGETS=$(existing_targets)
-    [ -n "$TARGETS" ] || { log "no config file found in: $CONFIG_PATHS"; return 3; }
-    for path in $TARGETS; do REFERENCE="$path"; break; done
-
-    for field in $IDENTITY; do
-        local_value=$(json_get "$REFERENCE" "$field")
-        remote_value=$(json_get "$TMP_FILE" "$field")
-        if [ -n "$local_value" ] && [ "$local_value" != "$remote_value" ]; then
-            log "local $field is '$local_value', upstream is '$remote_value'"
-            return 2
-        fi
-    done
-
-    LOCAL_ID=$(json_get "$REFERENCE" ID)
-    LOCAL_INCREMENTAL=$(json_get "$REFERENCE" INCREMENTAL)
-    REMOTE_ID=$(json_get "$TMP_FILE" ID)
-    REMOTE_INCREMENTAL=$(json_get "$TMP_FILE" INCREMENTAL)
-    log "local:  $LOCAL_ID ($(json_get "$REFERENCE" SECURITY_PATCH))"
-    log "remote: $REMOTE_ID ($(json_get "$TMP_FILE" SECURITY_PATCH))"
-    [ "$LOCAL_ID" = "$REMOTE_ID" ] && [ "$LOCAL_INCREMENTAL" = "$REMOTE_INCREMENTAL" ] && return 1
-
-    case "$LOCAL_INCREMENTAL$REMOTE_INCREMENTAL" in
-        *[!0-9]*|"") log "non-numeric incremental, refusing to guess which build is newer"
-                     return 4 ;;
-    esac
-    [ "$REMOTE_INCREMENTAL" -le "$LOCAL_INCREMENTAL" ] && return 4
-    return 0
-}
-
-export_values() {
-    for field in $FIELDS; do
-        value=$(json_get "$TMP_FILE" "$field")
-        [ -n "$value" ] && sane_value "$field" "$value" || value=""
-        eval "export COPG_V_$field=\"\$value\""
-    done
-    COPG_V_SOURCE=$(json_get "$TMP_FILE" "Strings extracted from")
-    case "$COPG_V_SOURCE" in
-        https://*) : ;;
-        *) COPG_V_SOURCE="" ;;
-    esac
-    export COPG_V_SOURCE
-}
-
-apply() {
-    export_values
-    written=""
-    for target in $TARGETS; do
-        if write_fields "$target"; then
-            log "updated $target (backup at $target.bak)"
-            written="$written $target"
-        else
-            log "FAILED to update $target"
-        fi
-    done
-    [ -n "$written" ] || return 1
-
-    if [ "$(cfg_setting resetprop)" = false ]; then
-        log "resetprop is disabled, props not re-applied"
-    elif [ -f "$MODDIR/service.sh" ]; then
-        sh "$MODDIR/service.sh" --props-only >/dev/null 2>&1 &&
-            log "props re-applied" || log "could not re-apply props"
-    fi
-
-    for package in $KILL_PACKAGES; do
-        pid=$(pidof "$package" 2>/dev/null)
-        [ -n "$pid" ] && kill -9 $pid 2>/dev/null
-    done
-    log "attestation processes killed: $KILL_PACKAGES"
-    log "reboot to apply the new build to android.os.Build"
-    return 0
-}
-
-wait_for_boot() {
-    while [ "$(getprop sys.boot_completed)" != "1" ]; do
-        sleep 5
-    done
-}
-
-already_ran_this_boot() {
-    boot_id=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
-    [ -n "$boot_id" ] || return 1
-    [ -f "$STATE_FILE" ] && grep -q "^boot_id=$boot_id$" "$STATE_FILE" 2>/dev/null
-}
-
-mark_ran_this_boot() {
-    [ -n "$boot_id" ] || return 0
-    echo "boot_id=$boot_id" > "$STATE_FILE"
-    chmod 0600 "$STATE_FILE" 2>/dev/null
-}
-
-# --- device-aware update (issue #28) --------------------------------------
+# --- device-aware update --------------------------------------
 # A profile fetched from VictorGabriel7Dev/build.prop (any Pixel other than the
 # bundled example) could never update: the updater only knew the example profile,
 # so compare() returned "skipped-custom-device" and the user was stuck. Resolve the
@@ -916,6 +1041,7 @@ fetched_device_update() {
     DOWNLOADER="${DOWNLOADER:-$(find_downloader)}"; [ -n "$DOWNLOADER" ] || return 3
     _idx="$TMP_FILE.idx"
     download_to "$FETCH_BASE_URL/index.json" "$_idx" || { rm -f "$_idx"; return 3; }
+    require_sig "$_idx" "$FETCH_BASE_URL/index.json" || { rm -f "$_idx"; return 3; }
     DEV_LATEST=$(index_field "$_idx" "$_dev" "$_chan" latest)
     DEV_RINCR=$(index_field "$_idx" "$_dev" "$_chan" incremental)
     rm -f "$_idx"
@@ -928,51 +1054,50 @@ fetched_device_update() {
 }
 
 MODE="${1:-check}"
-FORCED_CHANNEL="${2:-auto}"
-case "$MODE" in
- check|apply|boot)
-  case "$FORCED_CHANNEL" in auto|release|beta|canary) ;; *) echo 'status: invalid-channel'; exit 1;; esac ;;
-esac
 
 case "$MODE" in
     check|apply)
         SPOOFED_DEVICE="$(spoofed_device)"
-
         if [ -n "$SPOOFED_DEVICE" ] && [ "$SPOOFED_DEVICE" != "tegu" ]; then
-            # On récupère le chemin distant (ou un code d'erreur)
             relpath_or_status="$(update_non_tegu_profile "$SPOOFED_DEVICE")"
             ret=$?
-
             if [ "$ret" -eq 2 ]; then
                 log "already on the newest build"
-                echo "status: up-to-date"
-                exit 0
+                echo "status: up-to-date"; exit 0
             elif [ "$ret" -ne 0 ]; then
-                echo "status: failed"
-                exit 1
+                echo "status: failed"; exit 1
             fi
-
-            # Si on est en mode check, on affiche juste la dispo
             if [ "$MODE" = "check" ]; then
                 log "update available: $relpath_or_status"
-                echo "status: update-available"
-                exit 0
+                echo "status: update-available"; exit 0
             fi
-
-            # Mode apply : on télécharge et applique
             log "update available, fetching..."
             apply_profile "$relpath_or_status" || { echo "status: failed"; exit 1; }
-            echo "status: applied"
-            exit 0
+            echo "status: applied"; exit 0
         fi
-
-        # Pour tegu ou si pas d'appareil spécifique
         fetch_remote || { echo "status: failed"; exit 1; }
         compare
         case $? in
             1) log "already on the newest build"; echo "status: up-to-date"; exit 0 ;;
-            2) log "this is not the upstream device profile, nothing applied"
-               echo "status: skipped-custom-device"; exit 0 ;;
+            2) fetched_device_update
+               case $? in
+                   0) if [ "$MODE" = "check" ]; then
+                          log "update available for $_dev: $DEV_LINCR -> $DEV_RINCR"
+                          echo "status: update-available"; exit 0
+                      fi
+                      if sh "$0" fetch "$DEV_LATEST" >/dev/null 2>&1; then
+                          [ "$(cfg_setting resetprop)" != false ] && [ -f "$MODDIR/service.sh" ] &&
+                              sh "$MODDIR/service.sh" --props-only >/dev/null 2>&1
+                          log "refreshed $_dev to the newest build ($DEV_RINCR)"
+                          echo "status: applied"; exit 0
+                      fi
+                      echo "status: failed"; exit 1 ;;
+                   1) log "fetched device already on the newest build"
+                      echo "status: up-to-date"; exit 0 ;;
+                   3) echo "status: failed"; exit 1 ;;
+                   *) log "this is not an upstream build.prop device, nothing applied"
+                      echo "status: skipped-custom-device"; exit 0 ;;
+               esac ;;
             3) echo "status: no-config"; exit 1 ;;
             4) log "upstream ($REMOTE_ID) is not newer than what is installed ($LOCAL_ID)"
                echo "status: local-newer"; exit 0 ;;
@@ -996,24 +1121,21 @@ case "$MODE" in
         [ "$(cfg_setting autoupdate)" = false ] && exit 0
         wait_for_boot
         already_ran_this_boot && exit 0
-
         SPOOFED_DEVICE="$(spoofed_device)"
-
-        if [ -n "$SPOOFED_DEVICE" ] && [ "$SPOOFED_DEVICE" != tegu ]; then
+        if [ -n "$SPOOFED_DEVICE" ] && [ "$SPOOFED_DEVICE" != "tegu" ]; then
             attempt=1
             while [ "$attempt" -le "$BOOT_RETRY_MAX" ]; do
                 relpath_or_status="$(update_non_tegu_profile "$SPOOFED_DEVICE")"
                 ret=$?
                 success=false
                 if [ "$ret" -eq 2 ]; then
-                    log "already on the newest build"
+                    log "already on the newest build"; success=true
+                elif [ "$ret" -eq 0 ] && apply_profile "$relpath_or_status"; then
                     success=true
-                elif [ "$ret" -eq 0 ]; then
-                    if apply_profile "$relpath_or_status"; then success=true; fi
                 fi
                 if "$success"; then
                     mark_ran_this_boot
-                    echo "ok $(date '+%Y-%m-%d %H:%M')" > "$STATUS_FILE"
+                    echo "ok $(date '+%Y-%m-%d %H:%M')" > "$STATUS_FILE" 2>/dev/null
                     chmod 0600 "$STATUS_FILE" 2>/dev/null
                     exit 0
                 fi
@@ -1021,11 +1143,10 @@ case "$MODE" in
                 [ "$attempt" -gt "$BOOT_RETRY_MAX" ] || sleep "$BOOT_RETRY_SLEEP"
             done
             log "profile update failed after $BOOT_RETRY_MAX attempts"
-            echo "failed $(date '+%Y-%m-%d %H:%M')" > "$STATUS_FILE"
+            echo "failed $(date '+%Y-%m-%d %H:%M')" > "$STATUS_FILE" 2>/dev/null
             chmod 0600 "$STATUS_FILE" 2>/dev/null
             exit 1
         fi
-
         attempt=1
         while [ "$attempt" -le "$BOOT_RETRY_MAX" ]; do
             if fetch_remote; then
@@ -1036,7 +1157,16 @@ case "$MODE" in
                        if [ "$A_RED" -eq 0 ]; then apply
                        else log "config file is broken - not updating on top of it"; fi ;;
                     1) log "already on the newest build" ;;
-                    2) log "this is not the upstream device profile, nothing applied" ;;
+                    2) fetched_device_update
+                       case $? in
+                           0) if sh "$0" fetch "$DEV_LATEST" >/dev/null 2>&1; then
+                                  [ "$(cfg_setting resetprop)" != false ] && [ -f "$MODDIR/service.sh" ] &&
+                                      sh "$MODDIR/service.sh" --props-only >/dev/null 2>&1
+                                  log "refreshed $_dev to the newest build ($DEV_RINCR)"
+                              else log "failed to refresh $_dev"; fi ;;
+                           1) log "fetched device already on the newest build" ;;
+                           *) log "this is not an upstream build.prop device, nothing applied" ;;
+                       esac ;;
                     3) log "no config file to update" ;;
                     4) log "upstream is not newer than what is installed, nothing applied" ;;
                 esac
@@ -1073,6 +1203,7 @@ case "$MODE" in
         [ -n "$DOWNLOADER" ] || { echo "status: no-downloader"; exit 1; }
         IDX_TMP="$TMP_FILE.idx"
         download_to "$FETCH_BASE_URL/index.json" "$IDX_TMP" || { echo "status: download-failed${DL_INFO:+ $DL_INFO}"; exit 1; }
+        require_sig "$IDX_TMP" "$FETCH_BASE_URL/index.json" || { rm -f "$IDX_TMP"; echo "status: sig-failed"; exit 1; }
         grep -q '"devices"' "$IDX_TMP" 2>/dev/null || { rm -f "$IDX_TMP"; echo "status: bad-index"; exit 1; }
         cat "$IDX_TMP"
         rm -f "$IDX_TMP"
@@ -1093,6 +1224,7 @@ case "$MODE" in
         [ -n "$DOWNLOADER" ] || { echo "status: no-downloader"; exit 1; }
         PROP_TMP="$TMP_FILE.prop"
         download_to "$FETCH_BASE_URL/$relpath" "$PROP_TMP" || { echo "status: download-failed${DL_INFO:+ $DL_INFO}"; exit 1; }
+        require_sig "$PROP_TMP" "$FETCH_BASE_URL/$relpath" || { rm -f "$PROP_TMP"; echo "status: sig-failed"; exit 1; }
         grep -q '^ro\.build\.' "$PROP_TMP" 2>/dev/null || { rm -f "$PROP_TMP"; echo "status: bad-prop"; exit 1; }
         echo "$FETCH_MAP" | while IFS= read -r pair; do
             key=${pair%%:*}; cands=${pair#*:}
@@ -1102,7 +1234,7 @@ case "$MODE" in
                 [ -n "$v" ] && { val="$v"; break; }
             done
             IFS=$old_ifs
-            [ -n "$val" ] && printf '%s\n' "COPG_V_$key=$val"
+            [ -n "$val" ] && sane_value "$key" "$val" && printf '%s\n' "COPG_V_$key=$val"
         done > "$TMP_FILE.env"
         while IFS='=' read -r k v; do [ -n "$k" ] && export "$k=$v"; done < "$TMP_FILE.env"
         rm -f "$PROP_TMP" "$TMP_FILE.env"
