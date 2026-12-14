@@ -99,6 +99,7 @@ def package(root, staged, run, attempt, engine_sha, source_sha):
             raise ValueError('Missing module member: ' + name)
     # Only the signed-feed verifier and keyring needed by the upstream
     # fingerprint updater may keep the VDLU name; all other VDLU stays banned.
+    # customize.sh and fingerprint-update.sh may cite the verifier path.
     for path in staged.rglob('*'):
         relative = path.relative_to(staged).as_posix().lower()
         verifier = relative in ('vdlu', 'vdlu/verify', 'vdlu/keyring') or relative.startswith(('vdlu/verify/', 'vdlu/keyring/'))
@@ -106,7 +107,7 @@ def package(root, staged, run, attempt, engine_sha, source_sha):
             raise ValueError('VDLU must not be packaged: ' + relative)
         if path.is_file() and path.suffix in ('.js', '.html', '.css', '.sh'):
             text = path.read_text()
-            pattern = r'tab-updates|updates-tab' if verifier or relative == 'fingerprint-update.sh' else r'vdlu|tab-updates|updates-tab'
+            pattern = r'tab-updates|updates-tab' if verifier or relative in ('fingerprint-update.sh', 'customize.sh') else r'vdlu|tab-updates|updates-tab'
             if re.search(pattern, text, re.I):
                 raise ValueError('Removed updater reference: ' + relative)
     output = staged.parent / ('TOPG-' + version + '.zip')
