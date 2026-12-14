@@ -21,6 +21,13 @@ def run(*args):
         raise RuntimeError('git ' + ' '.join(args[:8]) + ' failed: ' + proc.stderr.strip())
 
 
+def drop_missing(base, *paths):
+    present = set(p for p in git('ls-tree', '-r', '--name-only', '-z', base, '--', *paths).split('\0') if p)
+    stale = [p for p in git('ls-files', '-z', '--', *paths).split('\0') if p and p not in present]
+    if stale:
+        run('rm', '-r', '-f', '--ignore-unmatch', '--', *stale)
+
+
 def read_props(text):
     values = {}
     for line in text.splitlines():
@@ -136,15 +143,12 @@ def resolve_keep_topg(base, upstream):
         p.endswith('/ed25519-mini') or p.startswith('module/vdlu/keyring/'))]
     if not any(p.startswith('module/vdlu/keyring/') for p in verify) or not any(p.endswith('/ed25519-mini') for p in verify):
         raise ValueError('Upstream signature verifier or keyring not found; review required')
+    drop_missing(base, '.')
     run('restore', '--source=' + base, '--staged', '--worktree', '--', '.',
         ':(exclude)README.md', ':(exclude)module/module.prop')
-    base_files = set(p for p in git('ls-tree', '-r', '--name-only', '-z', base).split('\0') if p)
-    extra = [p for p in git('ls-files', '-z').split('\0') if p and p not in base_files]
-    if extra:
-        run('rm', '-r', '-f', '--ignore-unmatch', '--', *extra)
     run('checkout', upstream, '--', updater, *verify)
     if git('ls-files', '-u').strip():
-        raise ValueError('Unresolved conflicts remain after TOPG policy')
+        raise ValueError('Unresolved conflicts remain after TOPG policy: ' + git('ls-files', '-u')[:600])
     subprocess.run(['sh', '-n', updater], check=True)
     with (Path('sync-report') / 'resolutions.txt').open('a') as out:
         out.write('Generic policy: TOPG tree kept byte-for-byte except README and module.prop.\n')
@@ -199,6 +203,7 @@ def resolve(base, upstream):
     (report / 'upstream-README.md').write_text(remote_readme)
     (report / 'upstream-module.prop').write_text(git('show', upstream + ':module/module.prop'))
     (report / 'upstream-workflows.txt').write_text(git('diff', '--name-status', base, upstream, '--', '.github/workflows'))
+    drop_missing(base, '.github/workflows')
     run('restore', '--source=' + base, '--staged', '--worktree', '--', '.github/workflows')
     Path('README.md').write_text(readme)
     Path('module/module.prop').write_text(''.join(k + '=' + v + '\n' for k, v in merged.items()))
