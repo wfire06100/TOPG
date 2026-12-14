@@ -121,6 +121,33 @@ def resolve_616(base, upstream, ancestor):
         out.write('Workflows unchanged from TOPG base. Scope Dex compiled and staged by webui_patch_sync.py during assembly. Other conflicts remain blocking.\n')
 
 
+def resolve_keep_topg(base, upstream):
+    """Any later COPG release: keep the whole TOPG tree, take only the upstream
+    fingerprint updater plus the minimal files it needs to verify feed signatures."""
+    updater = 'module/fingerprint-update.sh'
+    upstream_files = [p for p in git('ls-tree', '-r', '--name-only', '-z', upstream).split('\0') if p]
+    if updater not in upstream_files:
+        raise ValueError('Upstream has no ' + updater)
+    verify = [p for p in upstream_files if p.startswith('module/vdlu/') and (
+        p.endswith('/ed25519-mini') or p.startswith('module/vdlu/keyring/'))]
+    if not any(p.startswith('module/vdlu/keyring/') for p in verify) or not any(p.endswith('/ed25519-mini') for p in verify):
+        raise ValueError('Upstream signature verifier or keyring not found; review required')
+    run('restore', '--source=' + base, '--staged', '--worktree', '--', '.',
+        ':(exclude)README.md', ':(exclude)module/module.prop')
+    base_files = set(p for p in git('ls-tree', '-r', '--name-only', '-z', base).split('\0') if p)
+    extra = [p for p in git('ls-files', '-z').split('\0') if p and p not in base_files]
+    if extra:
+        run('rm', '-r', '-f', '--ignore-unmatch', '--', *extra)
+    run('checkout', upstream, '--', updater, *verify)
+    if git('ls-files', '-u').strip():
+        raise ValueError('Unresolved conflicts remain after TOPG policy')
+    subprocess.run(['sh', '-n', updater], check=True)
+    with (Path('sync-report') / 'resolutions.txt').open('a') as out:
+        out.write('Generic policy: TOPG tree kept byte-for-byte except README and module.prop.\n')
+        out.write('Upstream fingerprint-update.sh taken as-is, with its signature verifier and keyring: ' + ', '.join(verify) + '\n')
+        out.write('All other upstream changes (WebUI, CSS, VDLU, workflows, zygisk) were NOT integrated.\n')
+
+
 def resolve(base, upstream):
     report = Path('sync-report')
     report.mkdir(exist_ok=True)
@@ -173,7 +200,10 @@ def resolve(base, upstream):
     Path('module/module.prop').write_text(''.join(k + '=' + v + '\n' for k, v in merged.items()))
     run('add', '--', 'README.md', 'module/module.prop')
     (report / 'resolutions.txt').write_text('Workflows: TOPG retained; upstream CI changes require review.\nREADME: TOPG introduction/credits retained, upstream documentation refreshed.\nmodule.prop: TOPG identity/update channel retained; base version ' + normalized + '; other fields merged per key.\n')
-    resolve_616(base, upstream, ancestor)
+    if upstream == COPG_616:
+        resolve_616(base, upstream, ancestor)
+    else:
+        resolve_keep_topg(base, upstream)
 
 
 if __name__ == '__main__':
