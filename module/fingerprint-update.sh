@@ -815,6 +815,193 @@ mark_ran_this_boot() {
     chmod 0600 "$STATE_FILE" 2>/dev/null
 }
 
+# --- TOPG: non-Tegu devices are resolved straight from the build.prop index ---------------------------
+# The upstream flow first downloads the bundled Tegu example and only then falls back to the device
+# index. A device other than tegu (e.g. bluejay) must never depend on the Tegu feed: resolve its
+# profile directly, channel auto-detected, index and profile signature-checked like every other feed.
+extract_latest_from_index() {
+    _index_file="$1"
+    _device="$2"
+    _channel="$3"
+
+    normalize_json "$_index_file" | $AWK -v dev="$_device" -v chan="$_channel" '
+    BEGIN { in_dev=0; in_chan=0; depth=0 }
+    {
+        line = $0
+        if (line ~ "\"" dev "\"[ \t]*:[ \t]*\\{") {
+            in_dev = 1
+            depth = 1
+            next
+        }
+        if (in_dev) {
+            n_open = gsub(/\{/, "{", line)
+            n_close = gsub(/\}/, "}", line)
+            depth += n_open - n_close
+
+            if (line ~ "\"" chan "\"[ \t]*:[ \t]*\\{") {
+                in_chan = 1
+            }
+
+            if (in_chan) {
+                if (match(line, /"latest"[ \t]*:[ \t]*"[^"]*"/)) {
+                    s = substr(line, RSTART, RLENGTH)
+                    sub(/.*:[ \t]*"/, "", s)
+                    sub(/"$/, "", s)
+                    print s
+                    exit
+                }
+                if (depth == 1) in_chan = 0
+            }
+
+            if (depth <= 0) exit
+        }
+    }'
+}
+
+latest_prop() {
+    device="$1"
+    channel="$2"
+
+    DOWNLOADER=$(find_downloader) || return 1
+    idx_tmp="$TMP_FILE.idx"
+    _url="$FETCH_BASE_URL/index.json"
+
+    download_to "$_url" "$idx_tmp" || {
+        log "could not download index.json" >&2
+        return 1
+    }
+    require_sig "$idx_tmp" "$_url" >&2 || { rm -f "$idx_tmp"; log "index.json signature check failed" >&2; return 1; }
+
+    file=$(extract_latest_from_index "$idx_tmp" "$device" "$channel")
+    rm -f "$idx_tmp"
+
+    if [ -z "$file" ]; then
+        log "no $device profile found for channel '$channel' in index.json" >&2
+        return 1
+    fi
+
+    printf '%s\n' "$file"
+}
+
+detect_channel_from_fingerprint() {
+    conf=""
+    for p in $CONFIG_PATHS; do [ -f "$p" ] && conf="$p" && break; done
+    [ -f "$conf" ] || return 1
+    fp=$(json_get "$conf" FINGERPRINT | tr '[:upper:]' '[:lower:]')
+    preview=$(json_get "$conf" PREVIEW_SDK)
+    case "$fp" in */*/*:*/*/*:*) ;; *) return 1 ;; esac
+    release=${fp#*:}; release=${release%%/*}
+    case "$release" in
+        *canary*|*preview*) echo canary; return ;;
+    esac
+    case "$fp" in
+        *canary*|*preview*) echo canary; return ;;
+        *beta*) echo beta; return ;;
+    esac
+    case "$preview" in ''|0) ;; *) return 1 ;; esac
+    case "$release" in ''|*[!0-9.]*) return 1 ;; esac
+    echo release
+}
+
+update_non_tegu_profile() {
+    device="$1"
+
+    if [ -n "$FORCED_CHANNEL" ] && [ "$FORCED_CHANNEL" != "auto" ]; then
+        channel="$FORCED_CHANNEL"
+        log "channel: $channel (forced by argument)" >&2
+    else
+        channel=$(detect_channel_from_fingerprint) || { log "channel ambiguous; select a profile explicitly" >&2; return 1; }
+        log "channel: $channel (auto-detected)" >&2
+    fi
+
+    relpath="$(latest_prop "$device" "$channel")" || return 1
+    remote_incremental="$(printf '%s' "$relpath" | sed 's/.*_//; s/\.prop$//')"
+
+    local_reference=""
+    for path in $CONFIG_PATHS; do
+        [ -f "$path" ] && local_reference="$path" && break
+    done
+
+    if [ -z "$local_reference" ]; then
+        log "no local config to update" >&2
+        return 1
+    fi
+
+    local_incremental="$(json_get "$local_reference" INCREMENTAL)"
+    local_id="$(json_get "$local_reference" ID)"
+    local_ts="$(json_get "$local_reference" TIMESTAMP)"
+
+    log "local:  $device incremental $local_incremental id $local_id ts $local_ts" >&2
+    log "remote: $device incremental $remote_incremental" >&2
+
+    case "$local_incremental$remote_incremental" in
+        *[!0-9]*|"")
+            log "non-numeric incremental, refusing to guess which build is newer" >&2
+            return 1
+            ;;
+    esac
+
+    # CORRIGÉ : Si le distant est inférieur OU ÉGAL, on arrête.
+    if [ "$remote_incremental" -le "$local_incremental" ]; then
+        log "upstream is not newer than what is installed, nothing applied" >&2
+        return 2  # Code 2 = déjà à jour
+    fi
+
+    # Retourne le chemin pour que le script principal fasse le fetch/apply
+    printf '%s\n' "$relpath"
+    return 0
+}
+
+# Fonction pour appliquer un profil téléchargé
+apply_profile() {
+    relpath="$1"
+
+    if fetch_output=$(sh "$0" fetch "$relpath"); then
+        fetch_rc=0
+    else
+        fetch_rc=$?
+    fi
+    printf '%s\n' "$fetch_output" | sed '/^status:/d'
+    if [ "$fetch_rc" -ne 0 ]; then
+        log "profile fetch failed rc=$fetch_rc" >&2
+        return 1
+    fi
+    if ! printf '%s\n' "$fetch_output" | grep -qx 'status: fetched'; then
+        log "profile fetch returned no success status" >&2
+        return 1
+    fi
+
+    if [ "$(cfg_setting resetprop)" = false ]; then
+        log "resetprop is disabled, props not re-applied" >&2
+    elif [ -f "$MODDIR/service.sh" ]; then
+        sh "$MODDIR/service.sh" --props-only >/dev/null 2>&1 &&
+            log "props re-applied" || log "could not re-apply props" >&2
+    fi
+
+    for package in $KILL_PACKAGES; do
+        _kpf="$TMP_FILE.kp.$package"; rm -f "$_kpf" "$_kpf.t" 2>/dev/null
+        ( pidof "$package" > "$_kpf.t" 2>/dev/null; mv -f "$_kpf.t" "$_kpf" 2>/dev/null ) & _kpp=$!
+        _kpw=0; while [ ! -f "$_kpf" ] && kill -0 "$_kpp" 2>/dev/null; do sleep 0.2; _kpw=$((_kpw + 1)); [ "$_kpw" -ge 40 ] && break; done
+        if [ ! -f "$_kpf" ]; then kill -9 "$_kpp" 2>/dev/null; rm -f "$_kpf.t"; log "pidof $package timed out (wedged /proc), skipped" >&2; continue; fi
+        pid=$(cat "$_kpf" 2>/dev/null); rm -f "$_kpf"
+        [ -n "$pid" ] && kill -9 $pid 2>/dev/null
+    done
+
+    log "attestation processes killed: $KILL_PACKAGES" >&2
+    log "reboot to apply the new build to android.os.Build" >&2
+    return 0
+}
+
+spoofed_device() {
+    device=""
+    for path in $CONFIG_PATHS; do
+        [ -f "$path" ] || continue
+        device="$(json_get "$path" DEVICE)"
+        [ -n "$device" ] && break
+    done
+    printf '%s\n' "$device"
+}
+
 # --- device-aware update --------------------------------------
 # A profile fetched from VictorGabriel7Dev/build.prop (any Pixel other than the
 # bundled example) could never update: the updater only knew the example profile,
@@ -870,6 +1057,24 @@ MODE="${1:-check}"
 
 case "$MODE" in
     check|apply)
+        SPOOFED_DEVICE="$(spoofed_device)"
+        if [ -n "$SPOOFED_DEVICE" ] && [ "$SPOOFED_DEVICE" != "tegu" ]; then
+            relpath_or_status="$(update_non_tegu_profile "$SPOOFED_DEVICE")"
+            ret=$?
+            if [ "$ret" -eq 2 ]; then
+                log "already on the newest build"
+                echo "status: up-to-date"; exit 0
+            elif [ "$ret" -ne 0 ]; then
+                echo "status: failed"; exit 1
+            fi
+            if [ "$MODE" = "check" ]; then
+                log "update available: $relpath_or_status"
+                echo "status: update-available"; exit 0
+            fi
+            log "update available, fetching..."
+            apply_profile "$relpath_or_status" || { echo "status: failed"; exit 1; }
+            echo "status: applied"; exit 0
+        fi
         fetch_remote || { echo "status: failed"; exit 1; }
         compare
         case $? in
@@ -916,6 +1121,32 @@ case "$MODE" in
         [ "$(cfg_setting autoupdate)" = false ] && exit 0
         wait_for_boot
         already_ran_this_boot && exit 0
+        SPOOFED_DEVICE="$(spoofed_device)"
+        if [ -n "$SPOOFED_DEVICE" ] && [ "$SPOOFED_DEVICE" != "tegu" ]; then
+            attempt=1
+            while [ "$attempt" -le "$BOOT_RETRY_MAX" ]; do
+                relpath_or_status="$(update_non_tegu_profile "$SPOOFED_DEVICE")"
+                ret=$?
+                success=false
+                if [ "$ret" -eq 2 ]; then
+                    log "already on the newest build"; success=true
+                elif [ "$ret" -eq 0 ] && apply_profile "$relpath_or_status"; then
+                    success=true
+                fi
+                if "$success"; then
+                    mark_ran_this_boot
+                    echo "ok $(date '+%Y-%m-%d %H:%M')" > "$STATUS_FILE" 2>/dev/null
+                    chmod 0600 "$STATUS_FILE" 2>/dev/null
+                    exit 0
+                fi
+                attempt=$((attempt + 1))
+                [ "$attempt" -gt "$BOOT_RETRY_MAX" ] || sleep "$BOOT_RETRY_SLEEP"
+            done
+            log "profile update failed after $BOOT_RETRY_MAX attempts"
+            echo "failed $(date '+%Y-%m-%d %H:%M')" > "$STATUS_FILE" 2>/dev/null
+            chmod 0600 "$STATUS_FILE" 2>/dev/null
+            exit 1
+        fi
         attempt=1
         while [ "$attempt" -le "$BOOT_RETRY_MAX" ]; do
             if fetch_remote; then
