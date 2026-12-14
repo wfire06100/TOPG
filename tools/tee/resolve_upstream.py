@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 """Resolve explicit TOPG policies; refuse unreviewed integration changes."""
+import os
 import re
 import subprocess
 import sys
+import traceback
 from pathlib import Path
 
 COPG_616 = '9a40e885c8c00905998ab24a52239e3cf6ea8633'
@@ -14,7 +16,9 @@ def git(*args):
 
 
 def run(*args):
-    subprocess.run(['git', *args], check=True)
+    proc = subprocess.run(['git', *args], capture_output=True, text=True)
+    if proc.returncode:
+        raise RuntimeError('git ' + ' '.join(args[:8]) + ' failed: ' + proc.stderr.strip())
 
 
 def read_props(text):
@@ -209,4 +213,11 @@ def resolve(base, upstream):
 if __name__ == '__main__':
     if len(sys.argv) != 3:
         raise SystemExit('Usage: resolve_upstream.py BASE_SHA UPSTREAM_SHA')
-    resolve(sys.argv[1], sys.argv[2])
+    try:
+        resolve(sys.argv[1], sys.argv[2])
+    except BaseException:
+        summary = os.environ.get('GITHUB_STEP_SUMMARY')
+        if summary:
+            with open(summary, 'a') as out:
+                out.write('\nResolver error:\n```\n' + traceback.format_exc()[-3000:] + '```\n')
+        raise
