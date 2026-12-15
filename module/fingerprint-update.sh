@@ -350,8 +350,21 @@ EOF
     return 0
 }
 
+# TOPG: during an automatic update (check/apply/boot, also used by the TEE updater) a field switched
+# off in the Device tab (absent, empty or deleted in the config) must stay off. Only the keys that
+# currently carry a value are refreshed; the others are never re-added. A manual fetch from the
+# WebUI keeps the upstream behaviour and writes every field of the chosen profile.
+keep_disabled_fields() {
+    [ "$PRESERVE_DISABLED" = 1 ] || return 0
+    for _k in $FIELDS; do
+        _cur=$(json_get "$1" "$_k")
+        [ -n "$_cur" ] || unset "COPG_V_$_k"
+    done
+}
+
 write_fields() {
     target="$1"
+    keep_disabled_fields "$target"
     _fp_dex merge-fp "$target" && return 0
     [ -n "$AWK" ] || { log "no awk available"; return 1; }
     canonicalize_config "$target"
@@ -763,6 +776,7 @@ export_values() {
 }
 
 apply() {
+    PRESERVE_DISABLED=1
     export_values
     written=""
     for target in $TARGETS; do
@@ -956,7 +970,7 @@ update_non_tegu_profile() {
 apply_profile() {
     relpath="$1"
 
-    if fetch_output=$(sh "$0" fetch "$relpath"); then
+    if fetch_output=$(sh "$0" fetch "$relpath" --keep-disabled); then
         fetch_rc=0
     else
         fetch_rc=$?
@@ -1085,7 +1099,7 @@ case "$MODE" in
                           log "update available for $_dev: $DEV_LINCR -> $DEV_RINCR"
                           echo "status: update-available"; exit 0
                       fi
-                      if sh "$0" fetch "$DEV_LATEST" >/dev/null 2>&1; then
+                      if sh "$0" fetch "$DEV_LATEST" --keep-disabled >/dev/null 2>&1; then
                           [ "$(cfg_setting resetprop)" != false ] && [ -f "$MODDIR/service.sh" ] &&
                               sh "$MODDIR/service.sh" --props-only >/dev/null 2>&1
                           log "refreshed $_dev to the newest build ($DEV_RINCR)"
@@ -1159,7 +1173,7 @@ case "$MODE" in
                     1) log "already on the newest build" ;;
                     2) fetched_device_update
                        case $? in
-                           0) if sh "$0" fetch "$DEV_LATEST" >/dev/null 2>&1; then
+                           0) if sh "$0" fetch "$DEV_LATEST" --keep-disabled >/dev/null 2>&1; then
                                   [ "$(cfg_setting resetprop)" != false ] && [ -f "$MODDIR/service.sh" ] &&
                                       sh "$MODDIR/service.sh" --props-only >/dev/null 2>&1
                                   log "refreshed $_dev to the newest build ($DEV_RINCR)"
@@ -1243,6 +1257,7 @@ case "$MODE" in
         target=""
         for c in $CONFIG_PATHS; do [ -f "$c" ] && { target="$c"; break; }; done
         [ -n "$target" ] || { echo "status: no-config"; exit 1; }
+        case "$3" in --keep-disabled) PRESERVE_DISABLED=1 ;; esac
         FIELDS="$FETCH_FIELDS"
         export COPG_V_SOURCE="github.com/VictorGabriel7Dev/build.prop ($relpath)"
         if write_fields "$target"; then
