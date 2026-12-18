@@ -1,4 +1,5 @@
 #!/system/bin/sh
+# TOPG modification notice: modified by wfire06100 on 2026-12-14; original copyright and license notices retained.
 # ======================================================================
 #  COPG-VD  ::  global device spoofer
 #  Spoof your device fingerprint and build: Zygisk, KernelSU/APatch/Magisk.
@@ -80,16 +81,15 @@ fi
 
 FIELDS="FINGERPRINT ID DISPLAY INCREMENTAL TIMESTAMP SECURITY_PATCH PREVIEW_SDK SDK_FINGERPRINT UUID HOST USER"
 IDENTITY="BRAND DEVICE MANUFACTURER MODEL PRODUCT"
-KILL_PACKAGES="com.google.android.gms com.google.android.gsf com.google.android.gms.unstable"
+KILL_PACKAGES="com.android.vending com.google.android.gms com.google.android.gsf com.google.android.gms.unstable"
 
 BOOT_RETRY_MAX=40
 BOOT_RETRY_SLEEP=15
 
+. "$MODDIR/tee/topg_log.sh"
 log() {
     echo "[$MODULE_ID] $*"
-    [ -f "$LOG_FILE" ] && [ "$(stat -c %s "$LOG_FILE" 2>/dev/null || echo 0)" -gt "$LOG_MAX" ] &&
-        tail -c 8192 "$LOG_FILE" > "$LOG_FILE.trim" 2>/dev/null && mv "$LOG_FILE.trim" "$LOG_FILE"
-    echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG_FILE" 2>/dev/null
+    topg_log fingerprint "$*" || :
 }
 
 cleanup() {
@@ -350,33 +350,9 @@ EOF
     return 0
 }
 
-# TOPG: fields the user blocked in the Device tab (config key "COPG-VD-Blocked") are never written by
-# an automatic update (check/apply/boot, also used by the TEE updater). A manual fetch ignores the list.
-blocked_fields() {   # <config> -> one blocked key per line
-    tr -d '\n' < "$1" 2>/dev/null \
-      | grep -o '"COPG-VD-Blocked"[[:space:]]*:[[:space:]]*\[[^]]*\]' \
-      | grep -o '"[A-Z_]*"' | sed 's/"//g'
-}
-is_blocked() {       # <config> <key>
-    blocked_fields "$1" | grep -qx "$2"
-}
-
-# TOPG: during an automatic update a field switched off in the Device tab (absent, empty or deleted in
-# the config) must stay off, and a blocked field keeps the value the user set. Only the remaining keys
-# that carry a value are refreshed. A manual fetch from the WebUI keeps the upstream behaviour.
-keep_disabled_fields() {
-    [ "$PRESERVE_DISABLED" = 1 ] || return 0
-    _blk=" $(blocked_fields "$1" | tr '\n' ' ') "
-    for _k in $FIELDS; do
-        case "$_blk" in *" $_k "*) unset "COPG_V_$_k"; continue ;; esac
-        _cur=$(json_get "$1" "$_k")
-        [ -n "$_cur" ] || unset "COPG_V_$_k"
-    done
-}
-
 _write_fields_core() {
     target="$1"
-    keep_disabled_fields "$target"
+    keep_blocked_fields "$target"
     _fp_dex merge-fp "$target" && return 0
     [ -n "$AWK" ] || { log "no awk available"; return 1; }
     canonicalize_config "$target"
@@ -448,9 +424,39 @@ _write_fields_core() {
     return 0
 }
 
-# TOPG safety net: whatever writes the config during an update (awk path, the bundled dex, ...), the
-# value of every blocked field is read before and put back afterwards if it changed. Only active for
-# automatic updates (PRESERVE_DISABLED=1); a manual fetch is untouched.
+# TOPG: fields the user blocked in the Device tab (config key "COPG-VD-Blocked") are never written by an
+# automatic update (Check/Update, boot, TEE fingerprint update). A manual fetch ignores the list.
+blocked_fields() {   # <config> -> one blocked key per line
+    tr -d '\n' < "$1" 2>/dev/null \
+      | grep -o '"COPG-VD-Blocked"[[:space:]]*:[[:space:]]*\[[^]]*\]' \
+      | grep -o '"[A-Z_]*"' | sed 's/"//g'
+}
+is_blocked() {       # <config> <key>
+    blocked_fields "$1" | grep -qx "$2"
+}
+# Blocked fields keep the value the user set (never written by an automatic update).
+# Fields switched off with Skip (absent or empty in the config) are not re-added: the update writes exactly
+# what it always wrote, then the keys that were Skip beforehand are removed again (compute_skipped / drop_keys).
+# Diagnostic switch: touch /data/adb/COPG-VD/.rewrite-skipped to keep Skip fields rewritten again.
+has_value() {   # <config> <key> -> rc 0 if the key carries a non-empty string or a number
+    grep -qE "\"$2\"[[:space:]]*:[[:space:]]*(\"[^\"]+\"|[0-9]+)" "$1" 2>/dev/null
+}
+keep_blocked_fields() {
+    [ "$PROTECT_BLOCKED" = 1 ] || return 0
+    _blk=" $(blocked_fields "$1" | tr '\n' ' ') "
+    for _k in $FIELDS; do
+        case "$_blk" in *" $_k "*) unset "COPG_V_$_k" ;; esac
+    done
+}
+compute_skipped() {   # <config> -> keys of FIELDS that carry no value in the config (and are not blocked)
+    [ -f /data/adb/COPG-VD/.rewrite-skipped ] && return 0
+    _blk=" $(blocked_fields "$1" | tr '\n' ' ') "
+    for _k in $FIELDS; do
+        case "$_blk" in *" $_k "*) continue ;; esac
+        has_value "$1" "$_k" || printf '%s\n' "$_k"
+    done
+}
+# Safety net: whatever writes the config during an automatic update, a blocked field that changed is put back.
 snapshot_blocked() {   # <config> -> KEY=value lines for blocked keys that have a value
     for _k in $(blocked_fields "$1"); do
         _v=$(json_get "$1" "$_k")
@@ -466,7 +472,7 @@ restore_blocked() {    # <config> <snapshot>
         [ "$_cur" = "$_v" ] && continue
         _e=$(printf '%s' "$_v" | sed 's/[\\&|]/\\&/g')
         if [ -n "$_cur" ]; then
-            sed "s|\(\"$_k\"[[:space:]]*:[[:space:]]*\"\)[^\"]*\"|\1$_e\"|" "$1" > "$1.blk" &&
+            sed "/\"$MODULE_ID\"[[:space:]]*:[[:space:]]*{/,/}/ s|\(\"$_k\"[[:space:]]*:[[:space:]]*\"\)[^\"]*\"|\1$_e\"|" "$1" > "$1.blk" &&
                 [ -s "$1.blk" ] && mv -f "$1.blk" "$1"
         else
             sed "/\"$MODULE_ID\"[[:space:]]*:[[:space:]]*{[[:space:]]*\$/a\\
@@ -477,14 +483,21 @@ restore_blocked() {    # <config> <snapshot>
         log "  blocked field $_k restored to '$_v' (an update had changed it)"
     done
     chmod 0644 "$1" 2>/dev/null
+    chcon u:object_r:system_file:s0 "$1" 2>/dev/null
 }
 
 write_fields() {
     target="$1"
-    _snap=""
-    [ "$PRESERVE_DISABLED" = 1 ] && _snap=$(snapshot_blocked "$target")
+    _snap=""; _skip=""
+    if [ "$PROTECT_BLOCKED" = 1 ]; then
+        _snap=$(snapshot_blocked "$target")
+        _skip=$(compute_skipped "$target" | tr '\n' ' ')
+    fi
     _write_fields_core "$target"; _rc=$?
-    [ "$_rc" -eq 0 ] && [ "$PRESERVE_DISABLED" = 1 ] && restore_blocked "$target" "$_snap"
+    if [ "$_rc" -eq 0 ] && [ "$PROTECT_BLOCKED" = 1 ]; then
+        [ -n "$_skip" ] && drop_keys "$target" "$_skip" && log "  Skip fields kept off: $_skip"
+        restore_blocked "$target" "$_snap"
+    fi
     return "$_rc"
 }
 
@@ -493,6 +506,12 @@ drop_version_fields() {
     _keys=""
     for _k in $VERSION_FIELDS; do is_blocked "$target" "$_k" || _keys="$_keys $_k"; done
     [ -n "$_keys" ] || return 0
+    drop_keys "$target" "$_keys"
+}
+
+drop_keys() {
+    target="$1"
+    _keys="$2"
     # shellcheck disable=SC2086
     _fp_dex drop-ver "$target" $_keys && return 0
     [ -n "$AWK" ] || return 1
@@ -519,6 +538,9 @@ drop_version_fields() {
     ' "$target" > "$TMP_FILE.new" || return 1
     [ -s "$TMP_FILE.new" ] || return 1
     grep -q "\"$MODULE_ID\"[[:space:]]*:[[:space:]]*{" "$TMP_FILE.new" || return 1
+    # never leave a trailing comma before a closing brace (a dropped last key would do that)
+    $AWK 'prev ~ /,[ \t]*$/ && $0 ~ /^[ \t]*}/ { bad = 1 } { prev = $0 } END { exit bad }' "$TMP_FILE.new" ||
+        { rm -f "$TMP_FILE.new"; return 1; }
     cp -f "$target" "$target.bak" 2>/dev/null
     mv -f "$TMP_FILE.new" "$target" || return 1
     chmod 0644 "$target" 2>/dev/null
@@ -832,7 +854,7 @@ export_values() {
 }
 
 apply() {
-    PRESERVE_DISABLED=1
+    PROTECT_BLOCKED=1
     export_values
     written=""
     for target in $TARGETS; do
@@ -852,19 +874,25 @@ apply() {
             log "props re-applied" || log "could not re-apply props"
     fi
 
-    for package in $KILL_PACKAGES; do
-        # a process wedged in D-state makes pidof (/proc scan) hang forever and ignore signals;
-        # run it detached and give up after ~8s so a boot refresh never hangs on a wedged process
-        _kpf="$TMP_FILE.kp.$package"; rm -f "$_kpf" "$_kpf.t" 2>/dev/null
-        ( pidof "$package" > "$_kpf.t" 2>/dev/null; mv -f "$_kpf.t" "$_kpf" 2>/dev/null ) & _kpp=$!
-        _kpw=0; while [ ! -f "$_kpf" ] && kill -0 "$_kpp" 2>/dev/null; do sleep 0.2; _kpw=$((_kpw + 1)); [ "$_kpw" -ge 40 ] && break; done
-        if [ ! -f "$_kpf" ]; then kill -9 "$_kpp" 2>/dev/null; rm -f "$_kpf.t"; log "pidof $package timed out (wedged /proc), skipped"; continue; fi
-        pid=$(cat "$_kpf" 2>/dev/null); rm -f "$_kpf"
-        [ -n "$pid" ] && kill -9 $pid 2>/dev/null
-    done
+    kill_packages "$KILL_PACKAGES"
+    sleep 3
+    kill_packages "com.google.android.gms.unstable"
     log "attestation processes killed: $KILL_PACKAGES"
     log "reboot to apply the new build to android.os.Build"
     return 0
+}
+
+# Stop the Play processes the way the WebUI does after a Save, then stop gms.unstable once more a few
+# seconds later (what the "Restart Play services" button does), so the attestation process respawns last.
+kill_packages() {
+    for package in $1; do
+        _kpf="$TMP_FILE.kp.$package"; rm -f "$_kpf" "$_kpf.t" 2>/dev/null
+        ( { pidof "$package"; pgrep -f "^$package\$"; } 2>/dev/null | tr '\n' ' ' > "$_kpf.t"; mv -f "$_kpf.t" "$_kpf" 2>/dev/null ) & _kpp=$!
+        _kpw=0; while [ ! -f "$_kpf" ] && kill -0 "$_kpp" 2>/dev/null; do sleep 0.2; _kpw=$((_kpw + 1)); [ "$_kpw" -ge 40 ] && break; done
+        if [ ! -f "$_kpf" ]; then kill -9 "$_kpp" 2>/dev/null; rm -f "$_kpf.t"; log "pidof $package timed out (wedged /proc), skipped" ; continue; fi
+        pid=$(cat "$_kpf" 2>/dev/null); rm -f "$_kpf"
+        [ -n "$pid" ] && kill -9 $pid 2>/dev/null
+    done
 }
 
 wait_for_boot() {
@@ -889,6 +917,45 @@ mark_ran_this_boot() {
 # The upstream flow first downloads the bundled Tegu example and only then falls back to the device
 # index. A device other than tegu (e.g. bluejay) must never depend on the Tegu feed: resolve its
 # profile directly, channel auto-detected, index and profile signature-checked like every other feed.
+extract_latest_from_index() {
+    _index_file="$1"
+    _device="$2"
+    _channel="$3"
+
+    normalize_json "$_index_file" | $AWK -v dev="$_device" -v chan="$_channel" '
+    BEGIN { in_dev=0; in_chan=0; depth=0 }
+    {
+        line = $0
+        if (line ~ "\"" dev "\"[ \t]*:[ \t]*\\{") {
+            in_dev = 1
+            depth = 1
+            next
+        }
+        if (in_dev) {
+            n_open = gsub(/\{/, "{", line)
+            n_close = gsub(/\}/, "}", line)
+            depth += n_open - n_close
+
+            if (line ~ "\"" chan "\"[ \t]*:[ \t]*\\{") {
+                in_chan = 1
+            }
+
+            if (in_chan) {
+                if (match(line, /"latest"[ \t]*:[ \t]*"[^"]*"/)) {
+                    s = substr(line, RSTART, RLENGTH)
+                    sub(/.*:[ \t]*"/, "", s)
+                    sub(/"$/, "", s)
+                    print s
+                    exit
+                }
+                if (depth == 1) in_chan = 0
+            }
+
+            if (depth <= 0) exit
+        }
+    }'
+}
+
 latest_prop() {
     device="$1"
     channel="$2"
@@ -903,8 +970,7 @@ latest_prop() {
     }
     require_sig "$idx_tmp" "$_url" >&2 || { rm -f "$idx_tmp"; log "index.json signature check failed" >&2; return 1; }
 
-    [ -n "$AWK" ] || { log "no awk available" >&2; rm -f "$idx_tmp"; return 1; }
-    file=$(index_field "$idx_tmp" "$device" "$channel" latest)
+    file=$(extract_latest_from_index "$idx_tmp" "$device" "$channel")
     rm -f "$idx_tmp"
 
     if [ -z "$file" ]; then
@@ -988,7 +1054,7 @@ update_non_tegu_profile() {
 apply_profile() {
     relpath="$1"
 
-    if fetch_output=$(sh "$0" fetch "$relpath" --keep-disabled); then
+    if fetch_output=$(sh "$0" fetch "$relpath" --protect-blocked); then
         fetch_rc=0
     else
         fetch_rc=$?
@@ -1010,14 +1076,9 @@ apply_profile() {
             log "props re-applied" || log "could not re-apply props" >&2
     fi
 
-    for package in $KILL_PACKAGES; do
-        _kpf="$TMP_FILE.kp.$package"; rm -f "$_kpf" "$_kpf.t" 2>/dev/null
-        ( pidof "$package" > "$_kpf.t" 2>/dev/null; mv -f "$_kpf.t" "$_kpf" 2>/dev/null ) & _kpp=$!
-        _kpw=0; while [ ! -f "$_kpf" ] && kill -0 "$_kpp" 2>/dev/null; do sleep 0.2; _kpw=$((_kpw + 1)); [ "$_kpw" -ge 40 ] && break; done
-        if [ ! -f "$_kpf" ]; then kill -9 "$_kpp" 2>/dev/null; rm -f "$_kpf.t"; log "pidof $package timed out (wedged /proc), skipped" >&2; continue; fi
-        pid=$(cat "$_kpf" 2>/dev/null); rm -f "$_kpf"
-        [ -n "$pid" ] && kill -9 $pid 2>/dev/null
-    done
+    kill_packages "$KILL_PACKAGES"
+    sleep 3
+    kill_packages "com.google.android.gms.unstable"
 
     log "attestation processes killed: $KILL_PACKAGES" >&2
     log "reboot to apply the new build to android.os.Build" >&2
@@ -1117,7 +1178,7 @@ case "$MODE" in
                           log "update available for $_dev: $DEV_LINCR -> $DEV_RINCR"
                           echo "status: update-available"; exit 0
                       fi
-                      if sh "$0" fetch "$DEV_LATEST" --keep-disabled >/dev/null 2>&1; then
+                      if sh "$0" fetch "$DEV_LATEST" --protect-blocked >/dev/null 2>&1; then
                           [ "$(cfg_setting resetprop)" != false ] && [ -f "$MODDIR/service.sh" ] &&
                               sh "$MODDIR/service.sh" --props-only >/dev/null 2>&1
                           log "refreshed $_dev to the newest build ($DEV_RINCR)"
@@ -1191,7 +1252,7 @@ case "$MODE" in
                     1) log "already on the newest build" ;;
                     2) fetched_device_update
                        case $? in
-                           0) if sh "$0" fetch "$DEV_LATEST" --keep-disabled >/dev/null 2>&1; then
+                           0) if sh "$0" fetch "$DEV_LATEST" --protect-blocked >/dev/null 2>&1; then
                                   [ "$(cfg_setting resetprop)" != false ] && [ -f "$MODDIR/service.sh" ] &&
                                       sh "$MODDIR/service.sh" --props-only >/dev/null 2>&1
                                   log "refreshed $_dev to the newest build ($DEV_RINCR)"
@@ -1275,7 +1336,7 @@ case "$MODE" in
         target=""
         for c in $CONFIG_PATHS; do [ -f "$c" ] && { target="$c"; break; }; done
         [ -n "$target" ] || { echo "status: no-config"; exit 1; }
-        case "$3" in --keep-disabled) PRESERVE_DISABLED=1 ;; esac
+        case "$3" in --protect-blocked) PROTECT_BLOCKED=1 ;; esac
         FIELDS="$FETCH_FIELDS"
         export COPG_V_SOURCE="github.com/VictorGabriel7Dev/build.prop ($relpath)"
         if write_fields "$target"; then
