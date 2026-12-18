@@ -92,8 +92,13 @@ log() {
     topg_log fingerprint "$*" || :
 }
 
+_T0=$(date +%s); _ARG1="${1:-}"
 cleanup() {
     rm -f "$TMP_FILE" "$TMP_FILE.new" "$TMP_FILE.norm" 2>/dev/null
+    # TOPG: leave a trace in update.log when a run is slow, so the slow step can be found on a real device.
+    _dt=$(( $(date +%s) - _T0 ))
+    [ "$_dt" -ge 15 ] && [ "$_ARG1" != fetch ] && topg_log fingerprint "slow run: '$_ARG1' took ${_dt}s" 2>/dev/null
+    return 0
 }
 trap cleanup EXIT
 
@@ -486,9 +491,23 @@ restore_blocked() {    # <config> <snapshot>
     chcon u:object_r:system_file:s0 "$1" 2>/dev/null
 }
 
+# TOPG: the bundled org.json dex writes "/" as "\/" in every string (including blocked values), and the
+# shell/native readers take the raw text, so a fingerprint like google\/x\/y reaches resetprop with backslashes.
+# Put plain "/" back (always valid JSON). The file is rewritten in place (same inode), like the WebUI Save.
+unescape_slashes() {   # <config>
+    [ -f "$1" ] || return 0
+    grep -q '\\/' "$1" 2>/dev/null || return 0
+    sed 's|\\/|/|g' "$1" > "$1.u" 2>/dev/null && [ -s "$1.u" ] && cat "$1.u" > "$1"
+    rm -f "$1.u"
+    chmod 0644 "$1" 2>/dev/null
+    chcon u:object_r:system_file:s0 "$1" 2>/dev/null
+    return 0
+}
+
 write_fields() {
     target="$1"
     _snap=""; _skip=""
+    unescape_slashes "$target"
     if [ "$PROTECT_BLOCKED" = 1 ]; then
         _snap=$(snapshot_blocked "$target")
         _skip=$(compute_skipped "$target" | tr '\n' ' ')
@@ -498,6 +517,7 @@ write_fields() {
         [ -n "$_skip" ] && drop_keys "$target" "$_skip" && log "  Skip fields kept off: $_skip"
         restore_blocked "$target" "$_snap"
     fi
+    [ "$_rc" -eq 0 ] && unescape_slashes "$target"
     return "$_rc"
 }
 
@@ -512,9 +532,12 @@ drop_version_fields() {
 drop_keys() {
     target="$1"
     _keys="$2"
-    # shellcheck disable=SC2086
-    _fp_dex drop-ver "$target" $_keys && return 0
-    [ -n "$AWK" ] || return 1
+    # TOPG: awk first (one fast pass, no app_process start); the dex stays as the fallback when awk is missing.
+    if [ -z "$AWK" ]; then
+        # shellcheck disable=SC2086
+        _fp_dex drop-ver "$target" $_keys && return 0
+        return 1
+    fi
     canonicalize_config "$target"
     $AWK -v id="$MODULE_ID" -v keys="$_keys" '
         function depth_of(s,   i, ch, d, instr, esc) {
@@ -875,24 +898,28 @@ apply() {
     fi
 
     kill_packages "$KILL_PACKAGES"
-    sleep 3
-    kill_packages "com.google.android.gms.unstable"
+    restart_unstable_later
     log "attestation processes killed: $KILL_PACKAGES"
     log "reboot to apply the new build to android.os.Build"
     return 0
 }
 
-# Stop the Play processes the way the WebUI does after a Save, then stop gms.unstable once more a few
-# seconds later (what the "Restart Play services" button does), so the attestation process respawns last.
+# Stop the Play processes the way the WebUI does after a Save. pidof only (pgrep -f walks every cmdline in
+# /proc and was the slow part on a phone) and each lookup is capped at ~3s so a wedged process cannot stall.
 kill_packages() {
     for package in $1; do
         _kpf="$TMP_FILE.kp.$package"; rm -f "$_kpf" "$_kpf.t" 2>/dev/null
-        ( { pidof "$package"; pgrep -f "^$package\$"; } 2>/dev/null | tr '\n' ' ' > "$_kpf.t"; mv -f "$_kpf.t" "$_kpf" 2>/dev/null ) & _kpp=$!
-        _kpw=0; while [ ! -f "$_kpf" ] && kill -0 "$_kpp" 2>/dev/null; do sleep 0.2; _kpw=$((_kpw + 1)); [ "$_kpw" -ge 40 ] && break; done
-        if [ ! -f "$_kpf" ]; then kill -9 "$_kpp" 2>/dev/null; rm -f "$_kpf.t"; log "pidof $package timed out (wedged /proc), skipped" ; continue; fi
+        ( pidof "$package" > "$_kpf.t" 2>/dev/null; mv -f "$_kpf.t" "$_kpf" 2>/dev/null ) & _kpp=$!
+        _kpw=0; while [ ! -f "$_kpf" ] && kill -0 "$_kpp" 2>/dev/null; do sleep 0.2; _kpw=$((_kpw + 1)); [ "$_kpw" -ge 15 ] && break; done
+        if [ ! -f "$_kpf" ]; then kill -9 "$_kpp" 2>/dev/null; rm -f "$_kpf.t"; topg_log fingerprint "pidof $package timed out (wedged /proc), skipped" 2>/dev/null; continue; fi
         pid=$(cat "$_kpf" 2>/dev/null); rm -f "$_kpf"
         [ -n "$pid" ] && kill -9 $pid 2>/dev/null
     done
+}
+
+# The second gms.unstable stop (Restart Play services) runs detached: it must not keep the caller waiting.
+restart_unstable_later() {
+    ( sleep 3; kill_packages "com.google.android.gms.unstable" ) >/dev/null 2>&1 &
 }
 
 wait_for_boot() {
@@ -918,42 +945,7 @@ mark_ran_this_boot() {
 # index. A device other than tegu (e.g. bluejay) must never depend on the Tegu feed: resolve its
 # profile directly, channel auto-detected, index and profile signature-checked like every other feed.
 extract_latest_from_index() {
-    _index_file="$1"
-    _device="$2"
-    _channel="$3"
-
-    normalize_json "$_index_file" | $AWK -v dev="$_device" -v chan="$_channel" '
-    BEGIN { in_dev=0; in_chan=0; depth=0 }
-    {
-        line = $0
-        if (line ~ "\"" dev "\"[ \t]*:[ \t]*\\{") {
-            in_dev = 1
-            depth = 1
-            next
-        }
-        if (in_dev) {
-            n_open = gsub(/\{/, "{", line)
-            n_close = gsub(/\}/, "}", line)
-            depth += n_open - n_close
-
-            if (line ~ "\"" chan "\"[ \t]*:[ \t]*\\{") {
-                in_chan = 1
-            }
-
-            if (in_chan) {
-                if (match(line, /"latest"[ \t]*:[ \t]*"[^"]*"/)) {
-                    s = substr(line, RSTART, RLENGTH)
-                    sub(/.*:[ \t]*"/, "", s)
-                    sub(/"$/, "", s)
-                    print s
-                    exit
-                }
-                if (depth == 1) in_chan = 0
-            }
-
-            if (depth <= 0) exit
-        }
-    }'
+    index_field "$1" "$2" "$3" latest
 }
 
 latest_prop() {
@@ -1077,8 +1069,7 @@ apply_profile() {
     fi
 
     kill_packages "$KILL_PACKAGES"
-    sleep 3
-    kill_packages "com.google.android.gms.unstable"
+    restart_unstable_later
 
     log "attestation processes killed: $KILL_PACKAGES" >&2
     log "reboot to apply the new build to android.os.Build" >&2
@@ -1103,24 +1094,31 @@ spoofed_device() {
 # index, and refresh that device instead of forcing the bundled one.
 index_field() {
     # <index_file> <device> <channel> <field> -> value on stdout; rc 1 if absent
-    $AWK -v dev="\"$2\":" -v chan="\"$3\":" -v fld="\"$4\":" '
-        { s = s $0 "\n" }
-        END {
-            di = index(s, dev); if (!di) exit 1
-            s = substr(s, di + length(dev)); depth = 0; obj = ""
-            for (i = 1; i <= length(s); i++) {
-                c = substr(s, i, 1); obj = obj c
-                if (c == "{") depth++
-                else if (c == "}") { if (--depth == 0) break }
+    # TOPG: one linear pass. Braces are put on their own lines, then the awk walks tokens (no per-character
+    # string building: the old loop was quadratic and took minutes on a phone with a large index.json).
+    $AWK -v dev="$2" -v chan="$3" -v fld="$4" '
+        function tok(x,   v, m) {
+            if (x == "{") {
+                depth++
+                if (pdev) { in_dev = 1; ddepth = depth; pdev = 0; pchan = 0; next_tok = 1; return }
+                if (pchan && in_dev) { in_chan = 1; cdepth = depth; pchan = 0; return }
+                pdev = 0; pchan = 0; return
             }
-            ci = index(obj, chan); if (!ci) exit 1
-            t = substr(obj, ci + length(chan)); ce = index(t, "}"); t = substr(t, 1, ce)
-            fi = index(t, fld); if (!fi) exit 1
-            v = substr(t, fi + length(fld)); sub(/^[ \t]*/, "", v)
-            if (substr(v, 1, 1) == "\"") { v = substr(v, 2); q = index(v, "\""); print substr(v, 1, q - 1) }
-            else { match(v, /[0-9A-Za-z._-]+/); print substr(v, RSTART, RLENGTH) }
-            exit 0
-        }' "$1"
+            if (x == "}") {
+                if (in_chan && depth == cdepth) in_chan = 0
+                if (in_dev && depth == ddepth) { in_dev = 0; done = 1 }
+                depth--; pdev = 0; pchan = 0; return
+            }
+            if (!in_dev && x ~ ("\"" dev "\"[ \t]*:[ \t]*$")) { pdev = 1; return }
+            if (in_dev && !in_chan && x ~ ("\"" chan "\"[ \t]*:[ \t]*$")) { pchan = 1; return }
+            if (in_chan && !found && match(x, "\"" fld "\"[ \t]*:[ \t]*(\"[^\"]*\"|[0-9A-Za-z._-]+)")) {
+                v = substr(x, RSTART, RLENGTH)
+                sub(/^[^:]*:[ \t]*/, "", v); gsub(/"/, "", v)
+                print v; found = 1
+            }
+        }
+        { gsub(/\r/, ""); gsub(/[{}]/, "\n&\n"); n = split($0, P, "\n"); for (i = 1; i <= n && !done && !found; i++) tok(P[i]) }
+        END { exit (found ? 0 : 1) }' "$1"
 }
 
 fetched_device_update() {
