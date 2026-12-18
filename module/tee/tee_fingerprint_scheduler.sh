@@ -35,16 +35,25 @@ save() {
 tlog() { printf '%s tee-fingerprint: %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo boot)" "$1" >> "${D%/tee}/update.log" 2>/dev/null || true; }
 restart_play() {
  TO=''; command -v timeout >/dev/null 2>&1 && TO='timeout 8'
- for p in com.android.vending com.google.android.gsf com.google.android.gms; do
-  pids=$($TO pidof "$p" 2>/dev/null || true)
-  [ -z "$pids" ] || kill -9 $pids 2>/dev/null || true
-  tlog "stopped $p ${pids:-(not running)}"
- done
+ cfg="${D%/tee}/COPG-VD.json"
+ # Same steps as the WebUI Save: rewrite the config in place, chmod 644, kill Play Store/GSF/GMS, chcon.
+ if [ -s "$cfg" ]; then
+  tmp=$(mktemp "$D/.cfg-save.XXXXXX" 2>/dev/null || echo "$D/.cfg-save.tmp")
+  if cat "$cfg" > "$tmp" 2>/dev/null && [ -s "$tmp" ]; then cat "$tmp" > "$cfg" 2>/dev/null || true; fi
+  rm -f "$tmp" 2>/dev/null || true
+  chmod 644 "$cfg" 2>/dev/null || true
+  tlog 'config rewritten in place (WebUI Save)'
+ fi
+ pids=$($TO pidof com.android.vending com.google.android.gsf com.google.android.gms 2>/dev/null || true)
+ [ -z "$pids" ] || kill -9 $pids 2>/dev/null || true
+ tlog "Save: killed Play Store/GSF/GMS ${pids:-(not running)}"
+ chcon u:object_r:system_file:s0 "$cfg" 2>/dev/null || true
  sleep 3
+ # Same as the WebUI "Restart Play services" button.
  pids=$($TO pidof com.google.android.gms.unstable 2>/dev/null || true)
  [ -n "$pids" ] || pids=$($TO pgrep -f '^com.google.android.gms.unstable$' 2>/dev/null || true)
- [ -z "$pids" ] || kill -9 $pids 2>/dev/null || true
- tlog "stopped com.google.android.gms.unstable ${pids:-(not running)}"
+ for p in $pids; do kill "$p" 2>/dev/null || true; done
+ tlog "Restart Play services: gms.unstable ${pids:-(not running)}"
  tlog 'play processes restarted after fingerprint renewal'
 }
 update_fingerprint() {
