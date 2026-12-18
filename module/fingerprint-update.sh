@@ -833,45 +833,6 @@ mark_ran_this_boot() {
 # The upstream flow first downloads the bundled Tegu example and only then falls back to the device
 # index. A device other than tegu (e.g. bluejay) must never depend on the Tegu feed: resolve its
 # profile directly, channel auto-detected, index and profile signature-checked like every other feed.
-extract_latest_from_index() {
-    _index_file="$1"
-    _device="$2"
-    _channel="$3"
-
-    normalize_json "$_index_file" | $AWK -v dev="$_device" -v chan="$_channel" '
-    BEGIN { in_dev=0; in_chan=0; depth=0 }
-    {
-        line = $0
-        if (line ~ "\"" dev "\"[ \t]*:[ \t]*\\{") {
-            in_dev = 1
-            depth = 1
-            next
-        }
-        if (in_dev) {
-            n_open = gsub(/\{/, "{", line)
-            n_close = gsub(/\}/, "}", line)
-            depth += n_open - n_close
-
-            if (line ~ "\"" chan "\"[ \t]*:[ \t]*\\{") {
-                in_chan = 1
-            }
-
-            if (in_chan) {
-                if (match(line, /"latest"[ \t]*:[ \t]*"[^"]*"/)) {
-                    s = substr(line, RSTART, RLENGTH)
-                    sub(/.*:[ \t]*"/, "", s)
-                    sub(/"$/, "", s)
-                    print s
-                    exit
-                }
-                if (depth == 1) in_chan = 0
-            }
-
-            if (depth <= 0) exit
-        }
-    }'
-}
-
 latest_prop() {
     device="$1"
     channel="$2"
@@ -886,7 +847,8 @@ latest_prop() {
     }
     require_sig "$idx_tmp" "$_url" >&2 || { rm -f "$idx_tmp"; log "index.json signature check failed" >&2; return 1; }
 
-    file=$(extract_latest_from_index "$idx_tmp" "$device" "$channel")
+    [ -n "$AWK" ] || { log "no awk available" >&2; rm -f "$idx_tmp"; return 1; }
+    file=$(index_field "$idx_tmp" "$device" "$channel" latest)
     rm -f "$idx_tmp"
 
     if [ -z "$file" ]; then
