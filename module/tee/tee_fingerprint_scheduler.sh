@@ -32,17 +32,20 @@ save() {
 # TOPG: restart the Play processes once everything is in place (props re-applied, RKP manufacturer props set).
 # Same sequence as the WebUI Save (Play Store, GSF, GMS) followed by "Restart Play services" (gms.unstable),
 # so Play Protect / Play Integrity read the final state instead of an intermediate one.
+tlog() { printf '%s tee-fingerprint: %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo boot)" "$1" >> "${D%/tee}/update.log" 2>/dev/null || true; }
 restart_play() {
  TO=''; command -v timeout >/dev/null 2>&1 && TO='timeout 8'
  for p in com.android.vending com.google.android.gsf com.google.android.gms; do
   pids=$($TO pidof "$p" 2>/dev/null || true)
   [ -z "$pids" ] || kill -9 $pids 2>/dev/null || true
+  tlog "stopped $p ${pids:-(not running)}"
  done
  sleep 3
  pids=$($TO pidof com.google.android.gms.unstable 2>/dev/null || true)
  [ -n "$pids" ] || pids=$($TO pgrep -f '^com.google.android.gms.unstable$' 2>/dev/null || true)
  [ -z "$pids" ] || kill -9 $pids 2>/dev/null || true
- echo 'play processes restarted'
+ tlog "stopped com.google.android.gms.unstable ${pids:-(not running)}"
+ tlog 'play processes restarted after fingerprint renewal'
 }
 update_fingerprint() {
  before=$(cksum "${D%/tee}/COPG-VD.json" 2>/dev/null || true)
