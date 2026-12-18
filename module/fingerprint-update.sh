@@ -350,19 +350,31 @@ EOF
     return 0
 }
 
-# TOPG: during an automatic update (check/apply/boot, also used by the TEE updater) a field switched
-# off in the Device tab (absent, empty or deleted in the config) must stay off. Only the keys that
-# currently carry a value are refreshed; the others are never re-added. A manual fetch from the
-# WebUI keeps the upstream behaviour and writes every field of the chosen profile.
+# TOPG: fields the user blocked in the Device tab (config key "COPG-VD-Blocked") are never written by
+# an automatic update (check/apply/boot, also used by the TEE updater). A manual fetch ignores the list.
+blocked_fields() {   # <config> -> one blocked key per line
+    tr -d '\n' < "$1" 2>/dev/null \
+      | grep -o '"COPG-VD-Blocked"[[:space:]]*:[[:space:]]*\[[^]]*\]' \
+      | grep -o '"[A-Z_]*"' | sed 's/"//g'
+}
+is_blocked() {       # <config> <key>
+    blocked_fields "$1" | grep -qx "$2"
+}
+
+# TOPG: during an automatic update a field switched off in the Device tab (absent, empty or deleted in
+# the config) must stay off, and a blocked field keeps the value the user set. Only the remaining keys
+# that carry a value are refreshed. A manual fetch from the WebUI keeps the upstream behaviour.
 keep_disabled_fields() {
     [ "$PRESERVE_DISABLED" = 1 ] || return 0
+    _blk=" $(blocked_fields "$1" | tr '\n' ' ') "
     for _k in $FIELDS; do
+        case "$_blk" in *" $_k "*) unset "COPG_V_$_k"; continue ;; esac
         _cur=$(json_get "$1" "$_k")
         [ -n "$_cur" ] || unset "COPG_V_$_k"
     done
 }
 
-write_fields() {
+_write_fields_core() {
     target="$1"
     keep_disabled_fields "$target"
     _fp_dex merge-fp "$target" && return 0
@@ -436,13 +448,56 @@ write_fields() {
     return 0
 }
 
+# TOPG safety net: whatever writes the config during an update (awk path, the bundled dex, ...), the
+# value of every blocked field is read before and put back afterwards if it changed. Only active for
+# automatic updates (PRESERVE_DISABLED=1); a manual fetch is untouched.
+snapshot_blocked() {   # <config> -> KEY=value lines for blocked keys that have a value
+    for _k in $(blocked_fields "$1"); do
+        _v=$(json_get "$1" "$_k")
+        [ -n "$_v" ] && printf '%s=%s\n' "$_k" "$_v"
+    done
+}
+restore_blocked() {    # <config> <snapshot>
+    [ -n "$2" ] || return 0
+    printf '%s\n' "$2" | while IFS= read -r _l; do
+        [ -n "$_l" ] || continue
+        _k=${_l%%=*}; _v=${_l#*=}
+        _cur=$(json_get "$1" "$_k")
+        [ "$_cur" = "$_v" ] && continue
+        _e=$(printf '%s' "$_v" | sed 's/[\\&|]/\\&/g')
+        if [ -n "$_cur" ]; then
+            sed "s|\(\"$_k\"[[:space:]]*:[[:space:]]*\"\)[^\"]*\"|\1$_e\"|" "$1" > "$1.blk" &&
+                [ -s "$1.blk" ] && mv -f "$1.blk" "$1"
+        else
+            sed "/\"$MODULE_ID\"[[:space:]]*:[[:space:]]*{[[:space:]]*\$/a\\
+    \"$_k\": \"$_e\"," "$1" > "$1.blk" &&
+                [ -s "$1.blk" ] && mv -f "$1.blk" "$1"
+        fi
+        rm -f "$1.blk"
+        log "  blocked field $_k restored to '$_v' (an update had changed it)"
+    done
+    chmod 0644 "$1" 2>/dev/null
+}
+
+write_fields() {
+    target="$1"
+    _snap=""
+    [ "$PRESERVE_DISABLED" = 1 ] && _snap=$(snapshot_blocked "$target")
+    _write_fields_core "$target"; _rc=$?
+    [ "$_rc" -eq 0 ] && [ "$PRESERVE_DISABLED" = 1 ] && restore_blocked "$target" "$_snap"
+    return "$_rc"
+}
+
 drop_version_fields() {
     target="$1"
+    _keys=""
+    for _k in $VERSION_FIELDS; do is_blocked "$target" "$_k" || _keys="$_keys $_k"; done
+    [ -n "$_keys" ] || return 0
     # shellcheck disable=SC2086
-    _fp_dex drop-ver "$target" $VERSION_FIELDS && return 0
+    _fp_dex drop-ver "$target" $_keys && return 0
     [ -n "$AWK" ] || return 1
     canonicalize_config "$target"
-    $AWK -v id="$MODULE_ID" -v keys="$VERSION_FIELDS" '
+    $AWK -v id="$MODULE_ID" -v keys="$_keys" '
         function depth_of(s,   i, ch, d, instr, esc) {
             d = 0; instr = 0; esc = 0
             for (i = 1; i <= length(s); i++) {
@@ -479,6 +534,7 @@ migrate_version() {
         [ -f "$target" ] || continue
         achadas=""
         for field in $VERSION_FIELDS; do
+            is_blocked "$target" "$field" && continue
             value=$(json_get "$target" "$field")
             [ -n "$value" ] && achadas="$achadas $field=$value"
         done
