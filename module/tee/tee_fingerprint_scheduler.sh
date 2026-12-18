@@ -29,6 +29,21 @@ save() {
  printf '%s %s\n' "$minutes" "$due" > "$tmp"
  mv -f "$tmp" "$D/fingerprint.schedule"
 }
+# TOPG: restart the Play processes once everything is in place (props re-applied, RKP manufacturer props set).
+# Same sequence as the WebUI Save (Play Store, GSF, GMS) followed by "Restart Play services" (gms.unstable),
+# so Play Protect / Play Integrity read the final state instead of an intermediate one.
+restart_play() {
+ TO=''; command -v timeout >/dev/null 2>&1 && TO='timeout 8'
+ for p in com.android.vending com.google.android.gsf com.google.android.gms; do
+  pids=$($TO pidof "$p" 2>/dev/null || true)
+  [ -z "$pids" ] || kill -9 $pids 2>/dev/null || true
+ done
+ sleep 3
+ pids=$($TO pidof com.google.android.gms.unstable 2>/dev/null || true)
+ [ -n "$pids" ] || pids=$($TO pgrep -f '^com.google.android.gms.unstable$' 2>/dev/null || true)
+ [ -z "$pids" ] || kill -9 $pids 2>/dev/null || true
+ echo 'play processes restarted'
+}
 update_fingerprint() {
  before=$(cksum "${D%/tee}/COPG-VD.json" 2>/dev/null || true)
  if sh "$M/../fingerprint-update.sh" "$1"; then update_rc=0; else update_rc=$?; fi
@@ -40,6 +55,7 @@ update_fingerprint() {
   fi
  fi
  if [ -f "$M/tee_rkp.sh" ]; then sh "$M/tee_rkp.sh" apply >/dev/null 2>&1 || true; fi
+ if [ "$before" != "$after" ]; then restart_play; fi
  return "$update_rc"
 }
 load
