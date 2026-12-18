@@ -965,12 +965,29 @@ const DEVICE_LABELS = Object.fromEntries(DEVICE_FIELDS);
 const DEVICE_STATE_LABELS = { spoof: 'ui_st_spoof', skip: 'ui_st_skip', empty: 'ui_st_empty', 'null': 'ui_st_null', global: 'ui_st_global' };
 const devStateNeedsValue = (s) => s === 'spoof' || s === 'global';
 
+const tf = (key, fallback) => { const v = t(key); return (v && v !== key) ? v : fallback; };
+const isFrench = () => /^fr/i.test(document.documentElement.lang || navigator.language || '');
+
+function ensureBlockStyle() {
+    if (document.getElementById('dev-block-style')) return;
+    const st = document.createElement('style');
+    st.id = 'dev-block-style';
+    st.textContent =
+        '.dev-field-tools{display:flex;align-items:center;gap:8px}' +
+        '.dev-block-btn{font:inherit;font-size:12px;line-height:1;padding:5px 10px;border-radius:999px;' +
+        'border:1px solid #e5484d;background:transparent;color:#e5484d;cursor:pointer;white-space:nowrap}' +
+        '.dev-block-btn.on{background:#e5484d;color:#fff}';
+    document.head.appendChild(st);
+}
+
 function renderDeviceList() {
     const deviceList = document.getElementById('device-list');
     if (!deviceList) return appendToOutput(t('msg_063'), 'error');
     const profile = currentConfig['COPG-VD'] || {};
     const delList = Array.isArray(currentConfig['COPG-VD-Delete']) ? currentConfig['COPG-VD-Delete'] : [];
     const globList = Array.isArray(currentConfig['global_fields']) ? currentConfig['global_fields'] : [];
+    const blockedList = Array.isArray(currentConfig['COPG-VD-Blocked']) ? currentConfig['COPG-VD-Blocked'] : [];
+    ensureBlockStyle();
     deviceList.innerHTML = '';
 
     const stateOf = (key) => {
@@ -1043,8 +1060,24 @@ function renderDeviceList() {
             info.dataset.info = 'states';
             info.setAttribute('aria-label', 'Info');
             info.textContent = '?';
+            const tools = document.createElement('div');
+            tools.className = 'dev-field-tools';
+            const blk = document.createElement('button');
+            blk.type = 'button';
+            blk.className = 'dev-block-btn';
+            const setBlocked = (on) => {
+                row.dataset.blocked = on ? '1' : '0';
+                blk.classList.toggle('on', on);
+                blk.setAttribute('aria-pressed', on ? 'true' : 'false');
+                blk.textContent = (on ? '\uD83D\uDD12 ' : '\uD83D\uDD13 ') + tf('ui_block', 'Block');
+                blk.title = tf('ui_block_title', 'Keep this value during updates');
+            };
+            setBlocked(blockedList.includes(key));
+            blk.addEventListener('click', () => setBlocked(row.dataset.blocked !== '1'));
+            tools.appendChild(blk);
+            tools.appendChild(info);
             head.appendChild(lab);
-            head.appendChild(info);
+            head.appendChild(tools);
 
             const inp = document.createElement('input');
             inp.type = 'text';
@@ -1102,8 +1135,11 @@ async function saveDeviceInline() {
     let delList = (Array.isArray(currentConfig['COPG-VD-Delete']) ? currentConfig['COPG-VD-Delete'] : []).filter((k) => !fieldKeys.includes(k));
     let globList = (Array.isArray(currentConfig['global_fields']) ? currentConfig['global_fields'] : []).filter((k) => !fieldKeys.includes(k));
 
+    const blockedKeep = (Array.isArray(currentConfig['COPG-VD-Blocked']) ? currentConfig['COPG-VD-Blocked'] : []).filter((k) => !fieldKeys.includes(k));
+    const blockedNow = [];
     deviceList.querySelectorAll('.dev-field').forEach((row) => {
         const key = row.dataset.key;
+        if (key && row.dataset.blocked === '1') blockedNow.push(key);
         const checked = row.querySelector('input[type="radio"]:checked');
         const inp = row.querySelector('.dev-value');
         const st = checked ? checked.value : 'skip';
@@ -1126,6 +1162,9 @@ async function saveDeviceInline() {
     else delete currentConfig['COPG-VD-Delete'];
     if (globList.length) { currentConfig['global_fields'] = globList; if (!configKeyOrder.includes('global_fields')) configKeyOrder.push('global_fields'); }
     else delete currentConfig['global_fields'];
+    const blockedAll = blockedKeep.concat(blockedNow);
+    if (blockedAll.length) { currentConfig['COPG-VD-Blocked'] = blockedAll; if (!configKeyOrder.includes('COPG-VD-Blocked')) configKeyOrder.push('COPG-VD-Blocked'); }
+    else delete currentConfig['COPG-VD-Blocked'];
 
     fillIdentityPlate();
     try {
@@ -2408,6 +2447,12 @@ function setupItemInfo() {
             ? (lbl.childNodes[0] ? lbl.childNodes[0].textContent.trim() : lbl.textContent.trim())
             : t('ui_infoT_' + key);
         bodyEl.textContent = t('ui_info_' + key);
+        if (key === 'states') {
+            bodyEl.textContent += '\n\n' + tf('ui_info_block', isFrench()
+                ? 'Bloquer : le champ garde la valeur que vous avez saisie. Une mise à jour (Check/Update, mise à jour du fingerprint par le TEE, démarrage) ne la réécrit pas. Un Fetch manuel écrase toujours le champ.'
+                : 'Block: the field keeps the value you entered. An update (Check/Update, TEE fingerprint update, boot) will not rewrite it. A manual Fetch always overwrites the field.');
+            bodyEl.style.whiteSpace = 'pre-line';
+        }
         showPopup('iteminfo-popup');
     });
 }
