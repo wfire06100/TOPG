@@ -1724,6 +1724,7 @@ async function doFetchApply() {
         fillIdentityPlate();
         checkRebootPending();
         fetchStatus(t('msg_fetch_ok'), 'success');
+        if (currentConfig['COPG-VD-Blocked'] !== undefined) { delete currentConfig['COPG-VD-Blocked']; await saveConfig(); renderDeviceList(); }
         appendToOutput(t('msg_fetch_ok'), 'success');
         const ap = document.getElementById('fetch-apply');
         const rs = document.getElementById('fetch-restart');
