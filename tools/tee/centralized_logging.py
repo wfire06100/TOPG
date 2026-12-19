@@ -13,13 +13,6 @@ topg_log() (
  P=/data/adb/COPG-VD
  mkdir -p "$P" || return 1
  L=$P/update.log
- lock=$P/.update-log.lock
- n=0
- until mkdir "$lock" 2>/dev/null; do
-  n=$((n+1)); [ "$n" -lt 5 ] || return 1
-  sleep 1
- done
- trap 'rmdir "$lock" 2>/dev/null || :' EXIT
  if [ -f "$L" ] && [ "$(wc -c < "$L")" -gt 32768 ]; then
   R=$(mktemp "$P/.update-log.XXXXXX") || return 1
   tail -c 8192 "$L" > "$R" && cat "$R" > "$L"
