@@ -87,12 +87,12 @@ BOOT_RETRY_MAX=40
 BOOT_RETRY_SLEEP=15
 
 . "$MODDIR/tee/topg_log.sh"
+. "$MODDIR/tee/topg_log.sh"
 log() {
     echo "[$MODULE_ID] $*"
     topg_log fingerprint "$*" || :
 }
 
-_T0=$(date +%s); _ARG1="${1:-}"
 cleanup() {
     rm -f "$TMP_FILE" "$TMP_FILE.new" "$TMP_FILE.norm" 2>/dev/null
     # TOPG: leave a trace in update.log when a run is slow, so the slow step can be found on a real device.
