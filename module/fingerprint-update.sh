@@ -289,7 +289,10 @@ normalize_json() {
             c=substr(s,i,1)
             if(instr){ out=out c; if(esc)esc=0; else if(c=="\\")esc=1; else if(c=="\"")instr=0; continue }
             if(c=="\""){ instr=1; out=out c; continue }
-            if(c=="{"||c=="["){ depth++; out=out c "\n" ind(depth); continue }
+            if(c=="{"||c=="["){
+                for(j=i+1;j<=n;j++){ d=substr(s,j,1); if(d!=" "&&d!="\t"&&d!="\n"&&d!="\r") break }
+                if((c=="{"&&d=="}")||(c=="["&&d=="]")){ out=out c d; i=j; continue }
+                depth++; out=out c "\n" ind(depth); continue }
             if(c=="}"||c=="]"){ depth--; out=out "\n" ind(depth) c; continue }
             if(c==","){ out=out c "\n" ind(depth); continue }
             if(c==":"){ out=out ": "; continue }
