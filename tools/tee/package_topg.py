@@ -87,7 +87,9 @@ def package(root, staged, run, attempt, engine_sha, source_sha):
     customize.write_text(text.replace(anchor, banner + anchor, 1))
     required = ['module.prop', 'customize.sh', 'service.sh', 'META-INF/com/google/android/update-binary',
                 'tee/tee_manager.sh', 'tee/tee_scheduler.sh', 'tee/engine.zip',
-                'webroot/index.html', 'webroot/tee/tee.js', 'webroot/tee/tee_apps.js',
+                'webroot/index.html', 'webroot/tee/tee.js', 'webroot/tee/tee_common.js',
+                'webroot/tee/tee_layout.js', 'webroot/tee/tee_picker.js',
+                'webroot/tee/tee_schedule.js', 'webroot/tee/tee_rkp.js', 'webroot/tee/tee_apps.js',
                 'build-info.json', 'webroot/build-info.json']
     for abi in ('arm64-v8a', 'armeabi-v7a', 'x86_64'):
         name = 'zygisk/' + abi + '.so'
