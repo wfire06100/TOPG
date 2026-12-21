@@ -93,11 +93,14 @@ log() {
     topg_log fingerprint "$*" || :
 }
 
+_T0=$(date +%s); _ARG1="${1:-}"
 cleanup() {
     rm -f "$TMP_FILE" "$TMP_FILE.new" "$TMP_FILE.norm" 2>/dev/null
     # TOPG: leave a trace in update.log when a run is slow, so the slow step can be found on a real device.
-    _dt=$(( $(date +%s) - _T0 ))
-    [ "$_dt" -ge 15 ] && [ "$_ARG1" != fetch ] && topg_log fingerprint "slow run: '$_ARG1' took ${_dt}s" 2>/dev/null
+    _dt=$(( $(date +%s) - ${_T0:-0} ))
+    if [ -n "$_T0" ] && [ "$_dt" -ge 15 ] && [ "$_dt" -lt 86400 ] && [ "$_ARG1" != fetch ]; then
+        topg_log fingerprint "slow run: '$_ARG1' took ${_dt}s" 2>/dev/null
+    fi
     return 0
 }
 trap cleanup EXIT
