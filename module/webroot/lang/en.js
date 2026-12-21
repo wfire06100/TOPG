@@ -285,5 +285,7 @@ window.__I18N_EN = {
   "ui_diag_export": "Export",
   "msg_diag_running": "Collecting diagnostics...",
   "ui_drm_apps": "DRM apps",
-  "ui_info_drm_apps": "A list of apps the DRM / Widevine spoof applies to, independent of the Scope above. Leave empty to follow the Scope. Requires a scoped mode (not Global)."
+  "ui_info_drm_apps": "A list of apps the DRM / Widevine spoof applies to, independent of the Scope above. Leave empty to follow the Scope. Requires a scoped mode (not Global).",
+  "ui_block_title": "Keep this value during updates",
+  "ui_info_block": "Block: the field keeps the value you entered. An update (Check/Update, TEE fingerprint update, or boot) will not rewrite it. A manual Fetch always overwrites the field."
 };
