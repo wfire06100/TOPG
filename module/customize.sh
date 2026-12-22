@@ -321,6 +321,8 @@ migrate_version_keys
 
 chmod 0755 "$MODPATH/service.sh"
 chmod 0755 "$MODPATH/fingerprint-update.sh"
+find "$MODPATH/vdlu/verify" -type f -name ed25519-mini -exec chmod 0755 {} \; 2>/dev/null
+find "$MODPATH/vdlu/keyring" -type f -exec chmod 0644 {} \; 2>/dev/null
 chmod 0644 "$CONFIG_FILE"
 chcon u:object_r:system_file:s0 "$CONFIG_FILE"
 

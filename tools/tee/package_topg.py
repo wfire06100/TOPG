@@ -87,7 +87,9 @@ def package(root, staged, run, attempt, engine_sha, source_sha):
     customize.write_text(text.replace(anchor, banner + anchor, 1))
     required = ['module.prop', 'customize.sh', 'service.sh', 'META-INF/com/google/android/update-binary',
                 'tee/tee_manager.sh', 'tee/tee_scheduler.sh', 'tee/engine.zip',
-                'webroot/index.html', 'webroot/tee/tee.js', 'webroot/tee/tee_apps.js',
+                'webroot/index.html', 'webroot/tee/tee.js', 'webroot/tee/tee_common.js',
+                'webroot/tee/tee_layout.js', 'webroot/tee/tee_picker.js',
+                'webroot/tee/tee_schedule.js', 'webroot/tee/tee_rkp.js', 'webroot/tee/tee_apps.js',
                 'build-info.json', 'webroot/build-info.json']
     for abi in ('arm64-v8a', 'armeabi-v7a', 'x86_64'):
         name = 'zygisk/' + abi + '.so'
@@ -99,6 +101,7 @@ def package(root, staged, run, attempt, engine_sha, source_sha):
             raise ValueError('Missing module member: ' + name)
     # Only the signed-feed verifier and keyring needed by the upstream
     # fingerprint updater may keep the VDLU name; all other VDLU stays banned.
+    # customize.sh and fingerprint-update.sh may cite the verifier path.
     for path in staged.rglob('*'):
         relative = path.relative_to(staged).as_posix().lower()
         verifier = relative in ('vdlu', 'vdlu/verify', 'vdlu/keyring') or relative.startswith(('vdlu/verify/', 'vdlu/keyring/'))
@@ -106,7 +109,7 @@ def package(root, staged, run, attempt, engine_sha, source_sha):
             raise ValueError('VDLU must not be packaged: ' + relative)
         if path.is_file() and path.suffix in ('.js', '.html', '.css', '.sh'):
             text = path.read_text()
-            pattern = r'tab-updates|updates-tab' if verifier or relative == 'fingerprint-update.sh' else r'vdlu|tab-updates|updates-tab'
+            pattern = r'tab-updates|updates-tab' if verifier or relative in ('fingerprint-update.sh', 'customize.sh') else r'vdlu|tab-updates|updates-tab'
             if re.search(pattern, text, re.I):
                 raise ValueError('Removed updater reference: ' + relative)
     output = staged.parent / ('TOPG-' + version + '.zip')
