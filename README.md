@@ -1,3 +1,18 @@
+<p align="center">
+  <a href="https://github.com/wfire06100/TOPG/releases/latest">
+    <img src="https://img.shields.io/github/v/release/wfire06100/TOPG?style=flat&label=release&labelColor=555&color=3fb950" alt="Release">
+  </a>
+  <a href="https://github.com/wfire06100/TOPG/blob/main/LICENSE">
+    <img src="https://img.shields.io/github/license/wfire06100/TOPG?style=flat&label=license&labelColor=555&color=2ea043" alt="License">
+  </a>
+  <a href="https://github.com/wfire06100/TOPG/releases">
+    <img src="https://img.shields.io/github/downloads/wfire06100/TOPG/total?style=flat&label=downloads&labelColor=555&color=0969da" alt="Downloads">
+  </a>
+  <a href="https://github.com/wfire06100/TOPG/stargazers">
+    <img src="https://img.shields.io/github/stars/wfire06100/TOPG?style=flat&logo=github&label=Stars&labelColor=555&color=lightgrey" alt="Stars">
+  </a>
+</p>
+
 If I have forgotten any credits, please let me know via a ticket.
 
 # TOPG
