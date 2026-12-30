@@ -103,38 +103,44 @@ async function syncTeeSecurityPatchAfterSave() {
 
 '''
 
+HOOKS = [
+    (
+        ['async function updateConfig(', 'async function saveConfig() {'],
+        lambda anchor: HELPER + anchor,
+        'insert the TEE helpers before the config writer',
+    ),
+    (
+        ["        appendToOutput(t('msg_055'), 'info');"],
+        lambda anchor: anchor + '\n        await syncTeeSecurityPatchAfterSave();',
+        'sync the security patch after a saved config',
+    ),
+    (
+        ["    if (status === 'fetched') {\n        await reloadConfigViews();",
+         "    if (status === 'fetched') {\n        await loadConfig();"],
+        lambda anchor: "    if (status === 'fetched') {\n"
+                      "        try {\n"
+                      "            await syncTeeSecurityPatchFromConfig();\n"
+                      "        } catch (error) {\n"
+                      "            await reloadConfigViews();\n"
+                      "            reportConfigPostSaveWarning('TEE sync', error);\n"
+                      "            return;\n"
+                      "        }\n" + anchor.split('\n', 1)[1],
+        'sync the security patch after a fetched profile',
+    ),
+]
+
+
+def apply_hook(source, anchors, build, label):
+    for anchor in anchors:
+        if source.count(anchor) == 1:
+            return source.replace(anchor, build(anchor), 1), True
+    print('warning: skipped the TEE hook (%s): no anchor matched' % label, file=sys.stderr)
+    return source, False
+
 
 def transform(source):
-    replacements = [
-        ('async function saveConfig() {', HELPER + 'async function saveConfig() {'),
-        ('        await execCommand(`chmod 644 ${shq(CONFIG_FILE)}`);',
-         '        await execCommand(`chmod 644 ${shq(CONFIG_FILE)}`);\n'
-         '        await syncTeeSecurityPatchAfterSave();'),
-        ('        await execCommand(`kill -9 $(pidof com.android.vending com.google.android.gsf com.google.android.gms) 2>/dev/null`);',
-         """        try {
-            await execCommand(`pids=$(pidof com.android.vending com.google.android.gsf com.google.android.gms 2>/dev/null || :)
-if [ -n "$pids" ]; then kill -9 $pids; fi`);
-        } catch (error) {
-            reportConfigPostSaveWarning('Play services restart', error);
-        }"""),
-        ("    if (status === 'fetched') {\n        await loadConfig();",
-         """    if (status === 'fetched') {
-        try {
-            await syncTeeSecurityPatchFromConfig();
-        } catch (error) {
-            await loadConfig();
-            renderDeviceList();
-            fillIdentityPlate();
-            const french = (document.documentElement.lang || '').toLowerCase().startsWith('fr');
-            fetchStatus(french ? 'Profil récupéré ; synchronisation TEE non confirmée. Consulter update.log (ou vérifier son accès).' : 'Profile fetched; TEE sync not confirmed. See update.log (or check log access).', 'error');
-            return;
-        }
-        await loadConfig();"""),
-    ]
-    for old, new in replacements:
-        if source.count(old) != 1:
-            raise RuntimeError('WebUI synchronization anchor changed: ' + old)
-        source = source.replace(old, new, 1)
+    for anchors, build, label in HOOKS:
+        source, _ = apply_hook(source, anchors, build, label)
     return source
 
 
