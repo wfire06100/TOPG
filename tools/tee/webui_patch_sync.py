@@ -140,8 +140,10 @@ def apply_hook(source, anchors, build, label):
 
 
 def strip_vdlu(text):
-    """TOPG does not ship the VDLU updates panel. Rename every mention so the panel stays unmounted."""
-    return re.sub(r'vdlu', 'topgx', text, flags=re.I)
+    """TOPG does not ship the VDLU updates panel or its tab. Rename every mention so nothing mounts."""
+    text = re.sub(r'vdlu', 'topgx', text, flags=re.I)
+    text = text.replace('tab-updates', 'tab-topgx').replace('updates-tab', 'topgx-tab')
+    return text
 
 
 def transform(source):
