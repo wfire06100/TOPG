@@ -19,6 +19,7 @@ function fixture() {
   const classes = new Set(active ? ['active'] : []);
   return {style:{display:active?'block':'none',opacity:active?'1':'0'},value:'draft',offsetHeight:100,
    scrollIntoView(){},
+   setAttribute(){},getAttribute(){return null;},removeAttribute(){},
    classList:{contains:k=>classes.has(k),add:k=>classes.add(k),remove:k=>classes.delete(k),
     toggle(k,on){if(on===undefined)on=!classes.has(k);if(on)classes.add(k);else classes.delete(k);}}};
  }
@@ -34,7 +35,7 @@ function fixture() {
   window:{addEventListener:(name,fn)=>listeners[name]=fn},
   history:{pushState:state=>pushes.push(state.tab),replaceState:()=>{}}};
  vm.createContext(context);
- vm.runInContext(['switchTab','currentTabId','setupBackNav'].map(extract).join('\n'),context);
+ vm.runInContext(['switchTab','syncTabAria','currentTabId','setupBackNav'].map(extract).join('\n'),context);
  function flush(){for(const [id,fn] of Array.from(frames)){frames.delete(id);fn();}}
  return {context,nodes,frames,listeners,pushes,calls,flush};
 }
