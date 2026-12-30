@@ -4,20 +4,21 @@
  *  Spoof your device fingerprint and build: Zygisk, KernelSU/APatch/Magisk.
  *
  *  Copyright (C) 2026  AlirezaParsi & VD171
- *  SPDX-License-Identifier: Apache-2.0
+ *  SPDX-License-Identifier: AGPL-3.0-or-later
  *  Fork by VD171.
  *
- *  Licensed under the Apache License, Version 2.0; you may obtain a copy at
- *  http://www.apache.org/licenses/LICENSE-2.0
+ *  Free software under the GNU AGPL v3 or later. NETWORK COPYLEFT: run a
+ *  modified version, even as a service, and you MUST offer its source.
  *
  *  Site           : https://vd171.ru
  *  Site           : https://vd.priv8.ru
  *  Source         : https://github.com/VD171/COPG-VD
  *  GitHub         : @VD171 https://github.com/VD171
- *  XDA-Developers : https://xdaforums.com/m/vd171.4699873/
- *  Telegram       : https://t.me/VD_Priv8
+ *  XDA-Developers : @VD171 https://xdaforums.com/m/vd171.4699873/
+ *  XDA thread     : https://xdaforums.com/t/COPG-VD.4807698/
+ *  Telegram       : @VD_Priv8 https://t.me/VD_Priv8
  *  Channel        : @Priv8_VD https://t.me/Priv8_VD
- *  Discord        : https://discord.com/users/1296831918989639721
+ *  Discord        : @VD.Priv8 https://discord.com/users/1296831918989639721
  *  E-mail         : vd.priv8@pm.me
  * ======================================================================
  */
@@ -40,6 +41,7 @@
 #define JSMN_STATIC
 #define JSMN_STRICT
 #include "jsmn.h"
+#include "version_rule.hpp"
 
 #define LOG_TAG "COPG-VD"
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
@@ -50,7 +52,10 @@ static bool g_verbose = false;
 static const std::string config_file = "/data/adb/COPG-VD/COPG-VD.json";
 static const std::string legacy_config = "/data/adb/COPG-VD.json";
 static const std::string rom_prop_file = "/system/build.prop";
-static const std::string force_marker = "/data/adb/COPG-VD/.force";
+static const std::string version_state = "/data/adb/COPG-VD/version.state";
+
+using copgvd::version::Policy;
+using copgvd::version::Rom;
 
 // TOPG RKP spoof: only the applications listed in rkp_targets.txt get the keybox
 // manufacturer in their Java Build fields. Every other process is left untouched.
@@ -59,14 +64,6 @@ static const std::string rkp_value_file = "/data/adb/COPG-VD/tee/rkp.topg";
 static const std::string rkp_targets_file = "/data/adb/COPG-VD/tee/rkp_targets.txt";
 
 static bool procMatches(const std::string& entry, const std::string& proc);
-
-enum class VersionPolicy { Never, Rom, Force };
-
-struct RomVersion {
-    std::string release;
-    std::string codename;
-    int sdk = 0;
-};
 
 struct DeviceInfo {
     std::string brand;
@@ -175,6 +172,14 @@ static void forEachLine(const std::string& text, void (*fn)(const std::string&, 
     }
 }
 
+// A field value is a string or a bare number. true, false and null are not values to show to an app.
+static bool fieldValue(const std::string& text, const jsmntok_t& tok) {
+    if (tok.type == JSMN_STRING) return true;
+    if (tok.type != JSMN_PRIMITIVE || tok.end <= tok.start) return false;
+    const char c = text[tok.start];
+    return (c >= '0' && c <= '9') || c == '-';
+}
+
 static bool rkpEnabled() {
     std::string text;
     if (!readFile(rkp_enabled_file, text)) return false;
@@ -202,41 +207,39 @@ static bool rkpTargeted(const std::string& proc) {
     return false;
 }
 
-static RomVersion readRomVersion() {
-    RomVersion rom;
+static Rom readRomVersion() {
+    Rom rom;
     std::string text;
     if (!readFile(rom_prop_file, text)) return rom;
     forEachLine(text, [](const std::string& line, void* ctx) {
-        RomVersion& r = *static_cast<RomVersion*>(ctx);
+        Rom& r = *static_cast<Rom*>(ctx);
         auto take = [&line](const char* key, std::string& out) {
             const std::string needle = std::string(key) + "=";
-            if (line.rfind(needle, 0) == 0) out = trim(line.substr(needle.size()));
+            if (out.empty() && line.rfind(needle, 0) == 0) out = trim(line.substr(needle.size()));   // the first one, as the boot script reads it
         };
         take("ro.build.version.release", r.release);
         take("ro.build.version.codename", r.codename);
+        take("ro.build.version.sdk_full", r.sdk_full);
         std::string sdk;
         take("ro.build.version.sdk", sdk);
-        long long v;
-        if (!sdk.empty() && parseInt(sdk, v)) r.sdk = static_cast<int>(v);
+        if (!sdk.empty()) copgvd::version::number(sdk, r.sdk);
     }, &rom);
+    if (rom.codename.empty()) rom.codename = "REL";
+    if (rom.sdk_full.empty()) rom.sdk_full = std::to_string(rom.sdk) + ".0";
     return rom;
 }
 
-static VersionPolicy readVersionPolicy() {
-    struct stat st;
-    if (stat(force_marker.c_str(), &st) == 0) return VersionPolicy::Force;
+// The boot script decides the policy once, before zygote (module/version.sh). Without a decision, never.
+static Policy readVersionPolicy() {
     std::string text;
-    if (!readFile(config_file, text) && !readFile(legacy_config, text)) return VersionPolicy::Never;
-    size_t p = text.find("\"spoof_version\"");
-    if (p != std::string::npos && (p = text.find(':', p)) != std::string::npos) {
-        const size_t q = text.find('"', p);
-        if (q != std::string::npos) {
-            const size_t e = text.find('"', q + 1);
-            if (e != std::string::npos && text.substr(q + 1, e - q - 1) == "rom")
-                return VersionPolicy::Rom;
-        }
-    }
-    return VersionPolicy::Never;
+    if (!readFile(version_state, text)) return Policy::Never;
+    Policy policy = Policy::Never;
+    forEachLine(text, [](const std::string& line, void* ctx) {
+        const std::string v = trim(line);
+        if (v == "policy=rom") *static_cast<Policy*>(ctx) = Policy::Rom;
+        else if (v == "policy=force") *static_cast<Policy*>(ctx) = Policy::Force;
+    }, &policy);
+    return policy;
 }
 
 static std::string releaseOrCodename(const std::string& codename, const std::string& release) {
@@ -255,6 +258,79 @@ static std::string tokenText(const std::string& text, const jsmntok_t& tok) {
     return text.substr(tok.start, tok.end - tok.start);
 }
 
+// jsmn returns the raw token slice; decode JSON string escapes before using a value.
+// Keys stay raw: they are ASCII identifiers.
+static std::string jsonUnescape(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    auto hex4 = [&s](size_t at, unsigned& cp) -> bool {
+        if (at + 4 > s.size()) return false;
+        cp = 0;
+        for (size_t k = 0; k < 4; ++k) {
+            char c = s[at + k];
+            unsigned d;
+            if (c >= '0' && c <= '9') d = (unsigned)(c - '0');
+            else if (c >= 'a' && c <= 'f') d = (unsigned)(c - 'a' + 10);
+            else if (c >= 'A' && c <= 'F') d = (unsigned)(c - 'A' + 10);
+            else return false;
+            cp = (cp << 4) | d;
+        }
+        return true;
+    };
+    auto emitUtf8 = [&out](unsigned cp) {
+        if (cp < 0x80) out += (char)cp;
+        else if (cp < 0x800) {
+            out += (char)(0xC0 | (cp >> 6));
+            out += (char)(0x80 | (cp & 0x3F));
+        } else if (cp < 0x10000) {
+            out += (char)(0xE0 | (cp >> 12));
+            out += (char)(0x80 | ((cp >> 6) & 0x3F));
+            out += (char)(0x80 | (cp & 0x3F));
+        } else {
+            out += (char)(0xF0 | (cp >> 18));
+            out += (char)(0x80 | ((cp >> 12) & 0x3F));
+            out += (char)(0x80 | ((cp >> 6) & 0x3F));
+            out += (char)(0x80 | (cp & 0x3F));
+        }
+    };
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] != '\\') { out += s[i]; continue; }
+        if (i + 1 >= s.size()) { out += '\\'; break; }
+        char e = s[++i];
+        switch (e) {
+            case '"':  out += '"';  break;
+            case '\\': out += '\\'; break;
+            case '/':  out += '/';  break;
+            case 'b':  out += '\b'; break;
+            case 'f':  out += '\f'; break;
+            case 'n':  out += '\n'; break;
+            case 'r':  out += '\r'; break;
+            case 't':  out += '\t'; break;
+            case 'u': {
+                unsigned cp;
+                if (!hex4(i + 1, cp)) { out += '\\'; out += 'u'; break; }
+                i += 4;
+                if (cp >= 0xD800 && cp <= 0xDBFF) {
+                    unsigned lo;
+                    if (i + 2 < s.size() && s[i + 1] == '\\' && s[i + 2] == 'u' &&
+                        hex4(i + 3, lo) && lo >= 0xDC00 && lo <= 0xDFFF) {
+                        cp = 0x10000u + ((cp - 0xD800u) << 10) + (lo - 0xDC00u);
+                        i += 6;
+                    } else {
+                        cp = 0xFFFDu;
+                    }
+                } else if (cp >= 0xDC00 && cp <= 0xDFFF) {
+                    cp = 0xFFFDu;
+                }
+                emitUtf8(cp);
+                break;
+            }
+            default: out += '\\'; out += e; break;
+        }
+    }
+    return out;
+}
+
 static bool trailingComma(const std::string& text, const jsmntok_t& tok) {
     int p = tok.end - 2;
     while (p > tok.start && std::isspace(static_cast<unsigned char>(text[p]))) p--;
@@ -266,7 +342,13 @@ static bool gapHas(const std::string& text, int a, int b, char c) {
     return false;
 }
 
-static bool validTree(const std::string& text, const std::vector<jsmntok_t>& t, int i, int& next) {
+// Bound the recursion depth: a maliciously deep (root-only) config must be REJECTED,
+// not overflow the stack. Real configs nest 2-3 levels; 64 is far above any legit file.
+// validTree() gates readConfig(), so capping it here also bounds skipToken() below (it
+// only ever runs on a tree that already passed this check).
+static constexpr int kMaxJsonDepth = 64;
+static bool validTree(const std::string& text, const std::vector<jsmntok_t>& t, int i, int& next, int depth = 0) {
+    if (depth > kMaxJsonDepth) return false;
     const jsmntok_t& tok = t[i];
     if ((tok.type == JSMN_OBJECT || tok.type == JSMN_ARRAY) && tok.size > 0 && trailingComma(text, tok))
         return false;
@@ -277,7 +359,7 @@ static bool validTree(const std::string& text, const std::vector<jsmntok_t>& t, 
             if (prevEnd >= 0 && !gapHas(text, prevEnd, t[j].start, ',')) return false;
             if (!gapHas(text, t[j].end, t[j + 1].start, ':')) return false;
             int after;
-            if (!validTree(text, t, j + 1, after)) return false;
+            if (!validTree(text, t, j + 1, after, depth + 1)) return false;
             prevEnd = t[j + 1].end;
             j = after;
         }
@@ -290,7 +372,7 @@ static bool validTree(const std::string& text, const std::vector<jsmntok_t>& t, 
             if (j >= static_cast<int>(t.size())) return false;
             if (prevEnd >= 0 && !gapHas(text, prevEnd, t[j].start, ',')) return false;
             int after;
-            if (!validTree(text, t, j, after)) return false;
+            if (!validTree(text, t, j, after, depth + 1)) return false;
             prevEnd = t[j].end;
             j = after;
         }
@@ -329,8 +411,8 @@ static bool readConfig(const std::string& path, Config& out, std::set<std::strin
             for (int n = 0; n < val.size; n++) {
                 const jsmntok_t& k2 = tokens[p];
                 const jsmntok_t& v2 = tokens[p + 1];
-                if (k2.type == JSMN_STRING && (v2.type == JSMN_STRING || v2.type == JSMN_PRIMITIVE)) {
-                    out[tokenText(text, k2)] = tokenText(text, v2);
+                if (k2.type == JSMN_STRING && fieldValue(text, v2)) {
+                    out[tokenText(text, k2)] = jsonUnescape(tokenText(text, v2));
                 }
                 p = skipToken(tokens, p);
             }
@@ -341,9 +423,9 @@ static bool readConfig(const std::string& path, Config& out, std::set<std::strin
                 p = skipToken(tokens, p);
             }
         } else if (scope && keyName == "scope_mode" && val.type == JSMN_STRING) {
-            scope->mode = tokenText(text, val);
+            scope->mode = jsonUnescape(tokenText(text, val));
         } else if (scope && keyName == "prop_method" && val.type == JSMN_STRING) {
-            scope->prop_method = tokenText(text, val);
+            scope->prop_method = jsonUnescape(tokenText(text, val));
         } else if (scope && keyName == "motor_jni" && val.type == JSMN_PRIMITIVE) {
             scope->motor_jni = tokenText(text, val) != "false";
         } else if (scope && keyName == "motor_prop_hook" && val.type == JSMN_PRIMITIVE) {
@@ -363,7 +445,7 @@ static bool readConfig(const std::string& path, Config& out, std::set<std::strin
                                                                          : scope->playstore;
             int p = i + 2;
             for (int n = 0; n < val.size; n++) {
-                if (tokens[p].type == JSMN_STRING) dst.push_back(tokenText(text, tokens[p]));
+                if (tokens[p].type == JSMN_STRING) dst.push_back(jsonUnescape(tokenText(text, tokens[p])));
                 p = skipToken(tokens, p);
             }
         } else if (scope && keyName == "process_overrides" && val.type == JSMN_OBJECT) {
@@ -377,8 +459,8 @@ static bool readConfig(const std::string& path, Config& out, std::set<std::strin
                     for (int m = 0; m < procVal.size; m++) {
                         const jsmntok_t& fk = tokens[q];
                         const jsmntok_t& fv = tokens[q + 1];
-                        if (fk.type == JSMN_STRING && (fv.type == JSMN_STRING || fv.type == JSMN_PRIMITIVE))
-                            fields[tokenText(text, fk)] = tokenText(text, fv);
+                        if (fk.type == JSMN_STRING && fieldValue(text, fv))
+                            fields[tokenText(text, fk)] = jsonUnescape(tokenText(text, fv));
                         q = skipToken(tokens, q);
                     }
                     scope->process_overrides[tokenText(text, procKey)] = fields;
@@ -479,9 +561,19 @@ private:
     bool restrict_global = false;
     bool rkp_apply_ = false;
     std::string rkp_value_;
+    // Version policy + ROM version resolved once at load (onLoad / config reload) and cached:
+    // spoofDevice() runs in the app domain, which cannot read /data/adb.
+    Rom cached_rom;
+    Policy cached_policy = Policy::Never;
+    copgvd::version::Result version_now;
     bool isGlobalField(const char* key) const {
         for (const auto& k : scope_cfg.global_fields) if (k == key) return true;
         return false;
+    }
+
+    void refreshVersionCache() {
+        cached_rom = readRomVersion();
+        cached_policy = readVersionPolicy();
     }
 
     void reloadConfigIfChanged() {
@@ -498,6 +590,7 @@ private:
             cfg_ok = true;
         }
         cfg_mtime = st.st_mtime;
+        refreshVersionCache();
     }
 
     void applyRkp() {
@@ -530,6 +623,7 @@ private:
     }
 
     void spoofDevice() {
+        spoof_info = {};   // clear per-call state so a scoped re-call cannot carry a prior call's field
         jclass buildClass = env->FindClass("android/os/Build");
         if (!buildClass) {
             env->ExceptionClear();
@@ -562,6 +656,7 @@ private:
         jfieldID build_userField = getField(buildClass, "USER", "Ljava/lang/String;");
 
         jclass versionClass = env->FindClass("android/os/Build$VERSION");
+        if (!versionClass && env->ExceptionCheck()) env->ExceptionClear();
         jfieldID build_version_releaseField = nullptr;
         jfieldID build_version_sdk_intField = nullptr;
         jfieldID build_version_codenameField = nullptr;
@@ -602,56 +697,15 @@ private:
                     if (parseInt(get(device, "TIMESTAMP"), ts)) spoof_info.time = ts * 1000;
                 }
 
-                const RomVersion rom = readRomVersion();
-                const VersionPolicy policy = readVersionPolicy();
-                auto allowed = [&rom, policy](const char* field, const std::string& value) {
-                    if (policy == VersionPolicy::Force) return true;
-                    if (policy == VersionPolicy::Never) return false;
-                    const std::string f(field);
-                    if (f == "SDK_INT" || f == "SDK_FULL") {
-                        if (rom.sdk == 0) return false;
-                        long long v;
-                        const size_t dot = value.find('.');
-                        return parseInt(dot == std::string::npos ? value : value.substr(0, dot), v)
-                               && v <= rom.sdk;
-                    }
-                    if (f == "ANDROID_VERSION") return !rom.release.empty() && value == rom.release;
-                    if (f == "CODENAME") return !rom.codename.empty() && value == rom.codename;
-                    return false;
-                };
-
-                const std::string cfg_codename = get(device, "CODENAME");
-                if (!trim(cfg_codename).empty() && allowed("CODENAME", cfg_codename)) {
-                    spoof_info.version_codename = cfg_codename;
+                const Rom& rom = cached_rom;
+                const auto& version = version_now;
+                spoof_info.android_version = version.release;
+                spoof_info.version_codename = version.codename;
+                if (version.sdk) {
+                    spoof_info.version_sdk_int = version.sdk;
+                    spoof_info.version_sdk = std::to_string(version.sdk);
                 }
-
-                if (device.count("ANDROID_VERSION")) {
-                    const std::string value = get(device, "ANDROID_VERSION");
-                    if (allowed("ANDROID_VERSION", value)) spoof_info.android_version = value;
-                }
-
-                if (device.count("SDK_INT")) {
-                    const std::string value = get(device, "SDK_INT");
-                    long long v;
-                    if (allowed("SDK_INT", value) && parseInt(value, v)) {
-                        spoof_info.version_sdk_int = static_cast<int>(v);
-                        spoof_info.version_sdk = std::to_string(spoof_info.version_sdk_int);
-                    }
-                }
-
-                if (device.count("SDK_FULL")) {
-                    const std::string value = get(device, "SDK_FULL");
-                    if (allowed("SDK_FULL", value)) {
-                        const auto dot_position = value.find('.');
-                        long long major = 0, minor = 0;
-                        const bool okMajor = parseInt(dot_position == std::string::npos ? value : value.substr(0, dot_position), major);
-                        const bool okMinor = dot_position == std::string::npos || parseInt(value.substr(dot_position + 1), minor);
-                        if (okMajor && okMinor) spoof_info.version_sdk_int_full = static_cast<int>(major * 100000 + minor);
-                    }
-                }
-                if (!spoof_info.version_sdk_int_full && spoof_info.version_sdk_int) {
-                    spoof_info.version_sdk_int_full = spoof_info.version_sdk_int * 100000;
-                }
+                if (version.full_major) spoof_info.version_sdk_int_full = version.full_major * 100000 + version.full_minor;
 
                 if (device.count("FIRST_API_LEVEL") && !del.count("FIRST_API_LEVEL")) {
                     long long v;
@@ -770,8 +824,10 @@ private:
     }
 
     void installPropHook() {
-        if (scope_cfg.motor_prop_hook && scope_cfg.prop_method == "mmap")
-            copgvd::propvirt::install(cfg_effective);
+        if (!scope_cfg.motor_prop_hook || scope_cfg.prop_method != "mmap") return;
+        Config values = cfg_effective;
+        for (const auto& key : del_effective) values.erase(key);   // a removed field is not written back as a property
+        copgvd::propvirt::install(values);
     }
 
     void installDrmHook() {
@@ -801,17 +857,41 @@ private:
         return name;
     }
 
+    // Resolve the Android version once per process, and leave the outcome in cfg_effective, so android.os.Build
+    // and the property hook cannot show two different versions.
+    void resolveVersion() {
+        auto field = [this](const char* key) { return get(cfg_effective, key); };
+        version_now = copgvd::version::resolve(cached_policy, cached_rom, field("ANDROID_VERSION"),
+                                               field("SDK_INT"), field("SDK_FULL"), field("CODENAME"));
+        auto put = [this](const char* key, const std::string& value) {
+            if (value.empty()) cfg_effective.erase(key); else cfg_effective[key] = value;
+        };
+        const auto& v = version_now;
+        put("ANDROID_VERSION", v.release);
+        put("CODENAME", v.codename);
+        put("SDK_INT", v.sdk ? std::to_string(v.sdk) : std::string());
+        put("SDK_FULL", v.full_major ? std::to_string(v.full_major) + "." + std::to_string(v.full_minor) : std::string());
+        put("RELEASE_OR_CODENAME", v.release.empty() && v.codename.empty() ? std::string()
+            : releaseOrCodename(v.codename.empty() ? cached_rom.codename : v.codename,
+                                v.release.empty() ? cached_rom.release : v.release));
+    }
+
     void applyEngines() {
         cfg_effective = cfg_device;
         del_effective = cfg_del;
         if (!current_proc.empty()) {
+            // the entry of this very process, else the one of its app, the way the scope lists match
             auto it = scope_cfg.process_overrides.find(current_proc);
+            if (it == scope_cfg.process_overrides.end())
+                for (auto o = scope_cfg.process_overrides.begin(); o != scope_cfg.process_overrides.end(); ++o)
+                    if (procMatches(o->first, current_proc)) { it = o; break; }
             if (it != scope_cfg.process_overrides.end())
                 for (const auto& kv : it->second) {
                     cfg_effective[kv.first] = kv.second;
                     del_effective.erase(kv.first);
                 }
         }
+        resolveVersion();
         LOGV("applyEngines: proc=%s effective_fields=%zu del=%zu",
              current_proc.empty() ? "(global)" : current_proc.c_str(),
              cfg_effective.size(), del_effective.size());
@@ -823,6 +903,7 @@ private:
         if (!scope_cfg.motor_jni || scope_cfg.global_fields.empty()) return;
         cfg_effective = cfg_device;
         del_effective = cfg_del;
+        resolveVersion();
         restrict_global = true;
         spoofDevice();
         restrict_global = false;
@@ -842,6 +923,7 @@ public:
               (mfd >= 0 && fstatat(mfd, "COPG-VD.json", &st0, 0) == 0))
               cfg_mtime = st0.st_mtime; }
         if (mfd >= 0) close(mfd);
+        refreshVersionCache();
         g_verbose = scope_cfg.verbose_logs;
         LOGV("onLoad: cfg_ok=%d mode=%s jni=%d prop_hook=%s drm=%d fields=%zu overrides=%zu",
              cfg_ok, scope_cfg.mode.c_str(), scope_cfg.motor_jni,
