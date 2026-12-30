@@ -3,14 +3,15 @@
 #  Spoof your device fingerprint and build: Zygisk, KernelSU/APatch/Magisk.
 #
 #  Copyright (C) 2026  AlirezaParsi & VD171
-#  SPDX-License-Identifier: Apache-2.0
+#  SPDX-License-Identifier: AGPL-3.0-or-later
 #  Fork by VD171.
 #
-#  Licensed under the Apache License, Version 2.0; you may obtain a copy at
-#  http://www.apache.org/licenses/LICENSE-2.0
+#  Free software under the GNU AGPL v3 or later. NETWORK COPYLEFT: run a
+#  modified version, even as a service, and you MUST offer its source.
 #
 #  Site           : https://vd171.ru
 #  Site           : https://vd.priv8.ru
+#  Site           : https://vd171.github.io/VD-Modules/
 #  Source         : https://github.com/VD171/COPG-VD
 #  GitHub         : @VD171 https://github.com/VD171
 #  XDA-Developers : @VD171 https://xdaforums.com/m/vd171.4699873/
@@ -21,6 +22,9 @@
 #  E-mail         : vd.priv8@pm.me
 # ======================================================================
 
+# The root manager may install with umask 0: without this, everything created here is world-writable.
+umask 022
+
 ENABLE_GPHOTO_SPOOF=false
 DATA_DIR="/data/adb/COPG-VD"
 CONFIG_FILE="$DATA_DIR/COPG-VD.json"
@@ -29,9 +33,13 @@ CONFLICT_MODULES="COPG playintegrity playintegrityfix [i][n][t][e][g][r][i][t][y
 
 # Headless/commandline mode: resolve the volume prompts to their default without the
 # hardware key wait. On when a marker/env is set, or when `timeout` is missing (then the
-# getevent prompt cannot be time-boxed and would block forever).
+# getevent prompt cannot be time-boxed and would block forever). A marker file is read
+# once and removed: it answers this install only and nothing is left behind for an app to find.
 CLI_MODE=false
+GPHOTO_MARK=
+[ -f /data/local/tmp/.copgvd_gphoto ] && GPHOTO_MARK=$(cat /data/local/tmp/.copgvd_gphoto 2>/dev/null || echo false)
 { [ -f /data/local/tmp/.copgvd_cli ] || [ -n "$COPGVD_CLI" ] || ! command -v timeout >/dev/null 2>&1; } && CLI_MODE=true
+rm -f /data/local/tmp/.copgvd_cli /data/local/tmp/.copgvd_gphoto
 
 print_box_start() {
   ui_print "╔═════════════════════════════════╗"
@@ -96,7 +104,10 @@ prompt_gphoto_spoof() {
 
   if $CLI_MODE; then
     [ -n "$COPGVD_GPHOTO" ] && ENABLE_GPHOTO_SPOOF="$COPGVD_GPHOTO"
-    [ -f /data/local/tmp/.copgvd_gphoto ] && ENABLE_GPHOTO_SPOOF="$(cat /data/local/tmp/.copgvd_gphoto 2>/dev/null || echo false)"
+    [ -n "$GPHOTO_MARK" ] && ENABLE_GPHOTO_SPOOF="$GPHOTO_MARK"
+    # normalize to exactly true/false: the value is later used as `if $ENABLE_GPHOTO_SPOOF`,
+    # so an arbitrary token (e.g. "yes") would run as a command and hang the installer.
+    case "$ENABLE_GPHOTO_SPOOF" in true) ENABLE_GPHOTO_SPOOF=true ;; *) ENABLE_GPHOTO_SPOOF=false ;; esac
     ui_print " ⌨ CLI mode: Google Photos spoof = $ENABLE_GPHOTO_SPOOF"
     return
   fi
@@ -206,13 +217,14 @@ check_config_file() {
               "/data/adb/COPG-VD.update.state|$DATA_DIR/update.state" \
               "/data/adb/COPG-VD.update.log|$DATA_DIR/update.log"; do
       old=${pair%%|*}; new=${pair##*|}
-      [ -f "$old" ] && { [ -e "$new" ] || mv -f "$old" "$new"; rm -f "$old"; }
+      [ -f "$old" ] && { [ -e "$new" ] || mv -f "$old" "$new"; [ -e "$new" ] && rm -f "$old"; }
   done
   rm -f /data/adb/COPG-VD.json.bak /data/adb/.COPG-VD.update.* 2>/dev/null
   [ -f "$CONFIG_FILE" ] || cp "$MODPATH/COPG-VD.json.example" "$CONFIG_FILE"
   chmod 0644 "$CONFIG_FILE"
   chcon u:object_r:system_file:s0 "$CONFIG_FILE"
 }
+
 
 check_conflict_modules() {
   FOUND=""
@@ -321,6 +333,9 @@ migrate_version_keys
 
 chmod 0755 "$MODPATH/service.sh"
 chmod 0755 "$MODPATH/fingerprint-update.sh"
+chmod 0755 "$MODPATH/version.sh"
+chmod 0755 "$MODPATH/post-fs-data.sh" 2>/dev/null
+# The feed signature is checked with the bundled verifier, which must be executable.
 find "$MODPATH/vdlu/verify" -type f -name ed25519-mini -exec chmod 0755 {} \; 2>/dev/null
 find "$MODPATH/vdlu/keyring" -type f -exec chmod 0644 {} \; 2>/dev/null
 chmod 0644 "$CONFIG_FILE"
