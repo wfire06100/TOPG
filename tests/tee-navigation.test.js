@@ -18,6 +18,7 @@ function fixture() {
  function node(active=false) {
   const classes = new Set(active ? ['active'] : []);
   return {style:{display:active?'block':'none',opacity:active?'1':'0'},value:'draft',offsetHeight:100,
+   scrollIntoView(){},
    classList:{contains:k=>classes.has(k),add:k=>classes.add(k),remove:k=>classes.delete(k),
     toggle(k,on){if(on===undefined)on=!classes.has(k);if(on)classes.add(k);else classes.delete(k);}}};
  }
