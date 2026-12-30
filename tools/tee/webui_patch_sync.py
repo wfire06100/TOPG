@@ -130,6 +130,8 @@ HOOKS = [
     ),
 ]
 
+WEB_SUFFIXES = ('.js', '.html', '.css')
+
 
 def apply_hook(source, anchors, build, label):
     for anchor in anchors:
@@ -152,6 +154,15 @@ def transform(source):
     return strip_vdlu(source)
 
 
+def neutralize_webroot(web):
+    for path in sorted(web.rglob('*')):
+        if path.is_file() and path.suffix in WEB_SUFFIXES:
+            text = path.read_text()
+            cleaned = strip_vdlu(text)
+            if cleaned != text:
+                path.write_text(cleaned)
+
+
 if __name__ == '__main__':
     if len(sys.argv) != 2:
         raise SystemExit('Usage: webui_patch_sync.py SCRIPTS_JS')
@@ -168,7 +179,5 @@ if __name__ == '__main__':
     target.chmod(0o644)
     configure_startup(path.parent.parent)
     path.write_text(transform(path.read_text()))
-    page = path.parent / 'index.html'
-    if page.is_file():
-        page.write_text(strip_vdlu(page.read_text()))
+    neutralize_webroot(path.parent)
     subprocess.run(['node', '--check', str(path)], check=True)
