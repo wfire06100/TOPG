@@ -1,6 +1,9 @@
 {
   "ui_scale": "Échelle de l'interface",
   "ui_scale_hint": "Faites glisser pour mettre à l'échelle toute l'interface. 100 % correspond à la taille par défaut.",
+  "ui_block": "Bloquer",
+  "ui_block_title": "Conserver cette valeur lors des mises à jour",
+  "ui_info_block": "Bloquer : le champ conserve la valeur saisie. Les mises à jour (Check/Update, renouvellement du fingerprint par TEE ou démarrage) ne la réécrivent pas. Un Fetch manuel remplace toujours la valeur.",
   "ui_001": "À propos",
   "ui_003": "Analyser",
   "ui_004": "Mettre à jour le JSON au démarrage",
