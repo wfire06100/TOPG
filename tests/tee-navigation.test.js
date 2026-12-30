@@ -32,6 +32,7 @@ function fixture() {
   requestAnimationFrame(fn){const id=++sequence;frames.set(id,fn);return id;},
   cancelAnimationFrame:id=>frames.delete(id),setTimeout:fn=>fn(),
   renderDeviceList:()=>calls.devices++,checkRebootPending:()=>calls.tools++,visibleOverlays:()=>[],
+  topPopup:()=>null,
   window:{addEventListener:(name,fn)=>listeners[name]=fn},
   history:{pushState:state=>pushes.push(state.tab),replaceState:()=>{}}};
  vm.createContext(context);
