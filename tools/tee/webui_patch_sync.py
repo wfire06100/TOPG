@@ -104,6 +104,11 @@ async function syncTeeSecurityPatchAfterSave() {
 
 '''
 
+
+def indent_of(anchor):
+    return anchor[:len(anchor) - len(anchor.lstrip())]
+
+
 HOOKS = [
     (
         ['async function updateConfig(', 'async function saveConfig() {'],
@@ -111,21 +116,15 @@ HOOKS = [
         'insert the TEE helpers before the config writer',
     ),
     (
-        ["        appendToOutput(t('msg_055'), 'info');"],
-        lambda anchor: anchor + '\n        await syncTeeSecurityPatchAfterSave();',
+        ["        appendToOutput(t('msg_055'), 'info');",
+         "    appendToOutput(t('msg_055'), 'info');"],
+        lambda anchor: anchor + '\n' + indent_of(anchor) + 'await syncTeeSecurityPatchAfterSave();',
         'sync the security patch after a saved config',
     ),
     (
-        ["    if (status === 'fetched') {\n        await reloadConfigViews();",
-         "    if (status === 'fetched') {\n        await loadConfig();"],
-        lambda anchor: "    if (status === 'fetched') {\n"
-                      "        try {\n"
-                      "            await syncTeeSecurityPatchFromConfig();\n"
-                      "        } catch (error) {\n"
-                      "            await reloadConfigViews();\n"
-                      "            reportConfigPostSaveWarning('TEE sync', error);\n"
-                      "            return;\n"
-                      "        }\n" + anchor.split('\n', 1)[1],
+        ["if (status === 'fetched') {\n"],
+        lambda anchor: anchor
+        + "        try { await syncTeeSecurityPatchFromConfig(); } catch (error) { reportConfigPostSaveWarning('TEE sync', error); }\n",
         'sync the security patch after a fetched profile',
     ),
 ]
@@ -136,9 +135,8 @@ WEB_SUFFIXES = ('.js', '.html', '.css')
 def apply_hook(source, anchors, build, label):
     for anchor in anchors:
         if source.count(anchor) == 1:
-            return source.replace(anchor, build(anchor), 1), True
-    print('warning: skipped the TEE hook (%s): no anchor matched' % label, file=sys.stderr)
-    return source, False
+            return source.replace(anchor, build(anchor), 1)
+    raise SystemExit('TEE hook not applied (%s): no anchor matched exactly once' % label)
 
 
 def strip_vdlu(text):
@@ -150,7 +148,7 @@ def strip_vdlu(text):
 
 def transform(source):
     for anchors, build, label in HOOKS:
-        source, _ = apply_hook(source, anchors, build, label)
+        source = apply_hook(source, anchors, build, label)
     return strip_vdlu(source)
 
 
