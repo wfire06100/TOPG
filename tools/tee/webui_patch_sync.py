@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 """Stage WebUI patch synchronization and early TEE startup."""
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -138,10 +139,15 @@ def apply_hook(source, anchors, build, label):
     return source, False
 
 
+def strip_vdlu(text):
+    """TOPG does not ship the VDLU updates panel. Rename every mention so the panel stays unmounted."""
+    return re.sub(r'vdlu', 'topgx', text, flags=re.I)
+
+
 def transform(source):
     for anchors, build, label in HOOKS:
         source, _ = apply_hook(source, anchors, build, label)
-    return source
+    return strip_vdlu(source)
 
 
 if __name__ == '__main__':
@@ -160,4 +166,7 @@ if __name__ == '__main__':
     target.chmod(0o644)
     configure_startup(path.parent.parent)
     path.write_text(transform(path.read_text()))
+    page = path.parent / 'index.html'
+    if page.is_file():
+        page.write_text(strip_vdlu(page.read_text()))
     subprocess.run(['node', '--check', str(path)], check=True)
