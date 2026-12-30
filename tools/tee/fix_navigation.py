@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (C) 2026 wfire06100
 # SPDX-License-Identifier: Apache-2.0
-"""Integrate TEE into the reviewed shared tab controller."""
-import hashlib
+"""Integrate TEE into the shared tab controller of the current WebUI."""
 import re
 import sys
 from pathlib import Path
@@ -54,10 +53,7 @@ SWITCH = r'''function switchTab(tabId, direction = null) {
     if (!navFromPop) { try { history.pushState({ tab: tabId }, ''); } catch (e) {} }
 }'''
 
-REVIEWED = {
-    '7fb5f3bb1e8ad2afaebef05c078fe0726e1e43cbff5242a38b817a5a139e0ed3':
-        "const tabs = ['about', 'devices', 'spoofing', 'system', 'tools'];",
-}
+TAB_LINE = re.compile(r"^([ \t]*)const tabs = \[([^\]]*)\];", re.M)
 
 
 def fix_initial_state(root):
@@ -79,29 +75,43 @@ def fix_initial_state(root):
     page.write_text(markup)
 
 
+def tab_names(inner):
+    return [item.strip().strip('"').strip("'") for item in inner.split(',') if item.strip()]
+
+
 def apply(root):
     script = root / 'module/webroot/scripts.js'
     tee = root / 'module/webroot/tee/tee.js'
     source = script.read_text()
-    match = re.search(r'^function switchTab\(tabId, direction = null\) \{.*?^\}', source, re.M | re.S)
-    digest = hashlib.sha256(match.group().encode()).hexdigest() if match else None
-    old_tabs = REVIEWED.get(digest)
-    if old_tabs is None:
-        raise RuntimeError('Shared navigation controller changed; review required')
-    if source.count(old_tabs) != 2:
-        raise RuntimeError('Navigation tab lists changed')
-    new_tabs = old_tabs[:-2] + ", 'tee'];"
-    replacement = SWITCH.replace("const tabs = ['about', 'devices', 'spoofing', 'system', 'tools', 'tee'];", new_tabs, 1)
-    source = source[:match.start()] + replacement + source[match.end():]
-    source = source.replace(old_tabs, new_tabs, 1)
+    match = re.search(r'^function switchTab\([^)]*\)[^\n]*\{.*?^\}', source, re.M | re.S)
+    if not match:
+        raise RuntimeError('Shared navigation controller not found; review required')
+    block = match.group()
+    line = TAB_LINE.search(block)
+    if not line:
+        raise RuntimeError('Tab list not found in switchTab; review required')
+    indent, inner = line.group(1), line.group(2)
+    names = tab_names(inner)
+    if 'tee' not in names:
+        old_tabs = line.group(0)
+        new_tabs = old_tabs[:old_tabs.rindex(']')].rstrip() + ", 'tee'];"
+        names.append('tee')
+        replacement = SWITCH.replace("const tabs = ['about', 'devices', 'spoofing', 'system', 'tools', 'tee'];",
+                                     new_tabs, 1)
+        source = source[:match.start()] + replacement + source[match.end():]
+        source = source.replace(old_tabs, new_tabs)
+    elif names != ['about', 'devices', 'spoofing', 'system', 'tools', 'tee']:
+        raise RuntimeError('TEE is not the last tab of the shared controller; review required')
     content = tee.read_text()
     handler = r"^ btn.addEventListener\('click',e=>\{e.stopImmediatePropagation\(\);.*?act\(status\);\},true\);$"
     matches = list(re.finditer(handler, content, re.M))
-    if len(matches) != 1:
+    if len(matches) == 1:
+        content = re.sub(handler, " btn.addEventListener('click',()=>{switchTab('tee');act(status);});", content,
+                         count=1, flags=re.M)
+        tee.write_text(content)
+    elif "switchTab('tee');act(status);" not in content:
         raise RuntimeError('TEE click handler changed')
-    content = re.sub(handler, " btn.addEventListener('click',()=>{switchTab('tee');act(status);});", content, count=1, flags=re.M)
     script.write_text(source)
-    tee.write_text(content)
     from about_popup import apply as apply_about_popup
     apply_about_popup(root)
     fix_initial_state(root)
