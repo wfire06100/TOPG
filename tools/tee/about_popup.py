@@ -66,17 +66,33 @@ JS = '''
 })();
 '''
 
+PANEL = r'<div id="%s"[^>]*>'
+
+
+def activate(tag):
+    found = re.search(r'class="([^"]*)"', tag)
+    if found is None:
+        return tag[:-1] + ' class="tab-content active">'
+    classes = found.group(1).split()
+    if 'active' in classes:
+        return tag
+    return tag.replace(found.group(0), 'class="' + found.group(1) + ' active"', 1)
+
 
 def apply(root):
     web = Path(root) / 'module/webroot'
     path = web / 'index.html'
     text = path.read_text()
-    start = '<div id="about-tab" class="tab-content active">'
-    end = '<div id="devices-tab" class="tab-content">'
-    if text.count(start) != 1 or text.count(end) != 1:
-        raise RuntimeError('About or Device markup changed; review required')
-    before, rest = text.split(start, 1)
-    about, after = rest.split(end, 1)
+    opening = re.search(PANEL % 'about-tab', text)
+    if opening is None or text.count(opening.group()) != 1:
+        raise RuntimeError('About markup changed; review required')
+    rest = text[opening.end():]
+    devices = re.search(PANEL % 'devices-tab', rest)
+    if devices is None:
+        raise RuntimeError('Device markup changed; review required')
+    before = text[:opening.start()]
+    about = rest[:devices.start()]
+    after = rest[devices.end():]
     body, closing = about.rsplit('</div>', 1)
     if closing.strip():
         raise RuntimeError('Unexpected About closing markup')
@@ -90,17 +106,20 @@ def apply(root):
     credit = credit.replace('fork by VD171', 'fork by wfire06100')
     credit = credit.replace('Apache License 2.0', 'Apache License 2.0<br>GNU General Public License v3.0')
     body = body[:project.start()] + credit + body[project.start():]
-    text = before + '<div id="devices-tab" class="tab-content active">' + after
-    old = '<button id="tab-about" class="tab-btn active" data-i18n="ui_tab_about">About</button>'
-    if text.count(old) != 1:
+    text = before + activate(devices.group()) + after
+    old = re.search(r'[ \t]*<button id="tab-about"[^>]*>[^<]*</button>\n?', text)
+    if old is None:
         raise RuntimeError('About navigation button changed')
-    text = text.replace(old, '', 1)
+    text = text.replace(old.group(), '', 1)
     anchor = '<button id="lang-toggle"'
     if text.count(anchor) != 1:
         raise RuntimeError('Language button changed')
     button = '<button type="button" id="tab-about" class="action-btn topg-about-button" aria-haspopup="dialog" aria-controls="topg-about-dialog" aria-expanded="false">About</button>\n                '
     text = text.replace(anchor, button + anchor, 1)
-    text = text.replace('<button id="tab-devices" class="tab-btn"', '<button id="tab-devices" class="tab-btn active"', 1)
+    devices_button = re.search(r'<button id="tab-devices"[^>]*>', text)
+    if devices_button is None:
+        raise RuntimeError('Device navigation button changed')
+    text = text.replace(devices_button.group(), activate(devices_button.group()), 1)
     dialog = '<dialog id="topg-about-dialog" aria-labelledby="topg-about-title"><div class="modal-header"><h3 id="topg-about-title">About</h3></div><div class="topg-about-body">' + body + '</div><div class="popup-footer"><button type="button" class="cancel-btn" data-topg-about-close data-i18n="ui_009" autofocus>Close</button></div></dialog>\n<script src="tee/about_popup.js" defer></script>\n'
     if text.count('</body>') != 1 or text.count('</head>') != 1:
         raise RuntimeError('HTML document anchors changed')

@@ -68,9 +68,12 @@ def fix_initial_state(root):
     page = web / 'index.html'
     markup = page.read_text()
     hidden = '<div class="device-savebar" id="device-savebar" style="display:none">'
-    if markup.count(hidden) != 1 or markup.count('<div id="devices-tab" class="tab-content active">') != 1:
-        raise RuntimeError('Initial Device/savebar markup changed; review required')
+    if markup.count(hidden) != 1:
+        raise RuntimeError('Initial savebar markup changed; review required')
     markup = markup.replace(hidden, '<div class="device-savebar" id="device-savebar">', 1)
+    device = re.search(r'<div id="devices-tab"[^>]*>', markup)
+    if device is None or not re.search(r'class="[^"]*\bactive\b', device.group()):
+        raise RuntimeError('Device is not the opening panel; review required')
     script.write_text(source)
     page.write_text(markup)
 
@@ -90,8 +93,7 @@ def apply(root):
     line = TAB_LINE.search(block)
     if not line:
         raise RuntimeError('Tab list not found in switchTab; review required')
-    indent, inner = line.group(1), line.group(2)
-    names = tab_names(inner)
+    names = tab_names(line.group(2))
     if 'tee' not in names:
         old_tabs = line.group(0)
         new_tabs = old_tabs[:old_tabs.rindex(']')].rstrip() + ", 'tee'];"
