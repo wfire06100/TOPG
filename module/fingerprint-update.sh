@@ -1,5 +1,4 @@
 #!/system/bin/sh
-# TOPG modification notice: modified by wfire06100 on 2026-12-14; original copyright and license notices retained.
 # ======================================================================
 #  COPG-VD  ::  global device spoofer
 #  Spoof your device fingerprint and build: Zygisk, KernelSU/APatch/Magisk.
@@ -24,6 +23,9 @@
 #  E-mail         : vd.priv8@pm.me
 # ======================================================================
 
+# The root manager runs module scripts with umask 0: without this, everything created here is world-writable.
+umask 022
+
 MODDIR=${0%/*}
 MODULE_ID="COPG-VD"
 BRANCH="main"
@@ -33,9 +35,12 @@ MODULE_DIR="/data/adb/modules/$MODULE_ID"
 DATA_DIR="/data/adb/COPG-VD"
 LEGACY_JSON="/data/adb/COPG-VD.json"
 CONFIG_PATHS="$DATA_DIR/COPG-VD.json $LEGACY_JSON $MODULE_DIR/COPG-VD.json"
-FORCE_MARKER="$DATA_DIR/.force"
+# The last one is the copy of what this boot applied: it is read as a last resort and never rewritten.
+WRITE_PATHS="$DATA_DIR/COPG-VD.json $LEGACY_JSON"
 
-ROM_PROP="/system/build.prop"
+VP_DIR=$DATA_DIR
+. "$MODDIR/version.sh"   # the Android version rule
+vp_load_rom
 VERSION_FIELDS="ANDROID_VERSION SDK_INT SDK_FULL CODENAME"
 SETTINGS_OBJECT="COPG-VD-Settings"
 KNOWN_KEYS="BRAND DEVICE MANUFACTURER MODEL FINGERPRINT PRODUCT BOOTLOADER BOARD HARDWARE DISPLAY ID HOST INCREMENTAL TIMESTAMP PREVIEW_SDK USER SDK_FINGERPRINT UUID SECURITY_PATCH ANDROID_VERSION SDK_INT SDK_FULL CODENAME TAGS TYPE ODM_SKU SKU FIRST_API_LEVEL DRM_SECURITY_LEVEL"
@@ -57,6 +62,7 @@ migrate_data_dir() {
         [ -f "$old" ] && { [ -e "$new" ] || mv -f "$old" "$new" 2>/dev/null; [ -e "$new" ] && rm -f "$old" 2>/dev/null; }
     done
     rm -f /data/adb/.COPG-VD.update.* 2>/dev/null
+    find "$DATA_DIR" -maxdepth 1 -name '.update.*' -mmin +60 -exec rm -rf {} + 2>/dev/null   # left by a run that was killed
     [ -f "$LOG_FILE" ] || : > "$LOG_FILE" 2>/dev/null
     chmod 0600 "$LOG_FILE" 2>/dev/null
 }
@@ -81,27 +87,21 @@ fi
 
 FIELDS="FINGERPRINT ID DISPLAY INCREMENTAL TIMESTAMP SECURITY_PATCH PREVIEW_SDK SDK_FINGERPRINT UUID HOST USER"
 IDENTITY="BRAND DEVICE MANUFACTURER MODEL PRODUCT"
-KILL_PACKAGES="com.android.vending com.google.android.gms com.google.android.gsf com.google.android.gms.unstable"
+KILL_PACKAGES="com.google.android.gms com.google.android.gsf com.google.android.gms.unstable"
 
 BOOT_RETRY_MAX=40
 BOOT_RETRY_SLEEP=15
 
-. "$MODDIR/tee/topg_log.sh"
-. "$MODDIR/tee/topg_log.sh"
 log() {
     echo "[$MODULE_ID] $*"
-    topg_log fingerprint "$*" || :
+    [ -f "$LOG_FILE" ] && [ "$(stat -c %s "$LOG_FILE" 2>/dev/null || echo 0)" -gt "$LOG_MAX" ] &&
+        tail -c 8192 "$LOG_FILE" > "$LOG_FILE.trim" 2>/dev/null && mv "$LOG_FILE.trim" "$LOG_FILE"
+    echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG_FILE" 2>/dev/null
 }
 
-_T0=$(date +%s); _ARG1="${1:-}"
 cleanup() {
-    rm -f "$TMP_FILE" "$TMP_FILE.new" "$TMP_FILE.norm" 2>/dev/null
-    # TOPG: leave a trace in update.log when a run is slow, so the slow step can be found on a real device.
-    _dt=$(( $(date +%s) - ${_T0:-0} ))
-    if [ -n "$_T0" ] && [ "$_dt" -ge 15 ] && [ "$_dt" -lt 86400 ] && [ "$_ARG1" != fetch ]; then
-        topg_log fingerprint "slow run: '$_ARG1' took ${_dt}s" 2>/dev/null
-    fi
-    return 0
+    rm -f "$TMP_FILE" "$TMP_FILE".* 2>/dev/null
+    [ -n "$SIG_DIR" ] && rm -rf "$SIG_DIR"
 }
 trap cleanup EXIT
 
@@ -176,13 +176,15 @@ verify_feed_sig() {   # <content_file> <sig_file> -> rc 0 if the detached signat
     [ -f "$_pub" ] && [ "$(wc -c <"$_pub" 2>/dev/null || echo 0)" -eq 32 ] || { log "feed sig: no 32B keyring for $_kid"; return 1; }
     _mini=$(find_mini) || { log "feed sig: ed25519-mini not found"; return 1; }
     _hex=$(sha256sum "$_f" | cut -d' ' -f1)
-    _td=$(mktemp -d "${TMPDIR:-/data/local/tmp}/fpsig.XXXXXX" 2>/dev/null || mktemp -d)
+    # the working copy of what is being verified stays where only root reads
+    _td=$(umask 077; mktemp -d "$DATA_DIR/.fpsig.XXXXXX" 2>/dev/null) || { log "feed sig: no private work dir"; return 1; }
+    SIG_DIR=$_td
     printf '%s' "$_hex" > "$_td/msg"
     printf '%s' "$_sb64" | base64 -d > "$_td/sig" 2>/dev/null
     if [ "$(wc -c <"$_td/sig" 2>/dev/null || echo 0)" -eq 64 ] && "$_mini" "$_pub" "$_td/msg" "$_td/sig" >/dev/null 2>&1; then
-        rm -rf "$_td"; return 0
+        rm -rf "$_td"; SIG_DIR=; return 0
     fi
-    rm -rf "$_td"; log "feed signature REJECTED"; return 1
+    rm -rf "$_td"; SIG_DIR=; log "feed signature REJECTED"; return 1
 }
 
 require_sig() {   # <content_file> <content_url> -> rc 0 if ok or not required; rc 1 if required and bad
@@ -214,7 +216,14 @@ FIRST_API_LEVEL:ro.product.first_api_level,ro.board.first_api_level
 BOARD:ro.product.board,ro.board.platform
 HARDWARE:ro.hardware,ro.boot.hardware"
 
+# <file> <field> -> a field of the profile itself: process_overrides may carry the same names for one app
 json_get() {
+    vp_profile "$1" | grep -o "\"$2\"[[:space:]]*:[[:space:]]*\"[^\"]*\"" | head -n 1 |
+        sed "s/^\"[^\"]*\"[[:space:]]*:[[:space:]]*\"//; s/\"$//"
+}
+
+# <file> <key> -> a key of the file's top level
+json_top() {
     grep -o "\"$2\"[[:space:]]*:[[:space:]]*\"[^\"]*\"" "$1" 2>/dev/null | head -n 1 |
         sed "s/^\"[^\"]*\"[[:space:]]*:[[:space:]]*\"//; s/\"$//"
 }
@@ -241,45 +250,8 @@ validate_remote() {
     return 0
 }
 
-rom_prop() {
-    grep -m 1 "^$1=" "$ROM_PROP" 2>/dev/null | cut -d= -f2-
-}
-
-spoof_version_policy() {
-    [ -e "$FORCE_MARKER" ] && { echo force; return; }
-    case "$(cfg_setting spoof_version)" in
-        rom|force) echo rom ;;
-        *) echo never ;;
-    esac
-}
-
 release_or_codename() {
     if [ "$1" = "REL" ] || [ -z "$1" ]; then echo "$2"; else echo "$1"; fi
-}
-
-effective_version_fields() {
-    conf="$1"
-    policy=$(spoof_version_policy)
-    [ "$policy" = "never" ] && return 0
-    rom_sdk=$(rom_prop ro.build.version.sdk)
-    for field in $VERSION_FIELDS; do
-        value=$(json_get "$conf" "$field")
-        [ -n "$value" ] || continue
-        if [ "$policy" = "rom" ]; then
-            case "$field" in
-                SDK_INT)
-                    case "$value$rom_sdk" in *[!0-9]*) continue ;; esac
-                    [ "$value" -le "$rom_sdk" ] || continue ;;
-                ANDROID_VERSION)
-                    [ "$value" = "$(rom_prop ro.build.version.release)" ] || continue ;;
-                CODENAME)
-                    [ "$value" = "$(rom_prop ro.build.version.codename)" ] || continue ;;
-                SDK_FULL)
-                    case "$value" in "$rom_sdk"|"$rom_sdk".*) : ;; *) continue ;; esac ;;
-            esac
-        fi
-        echo "$field $value"
-    done
 }
 
 normalize_json() {
@@ -358,9 +330,8 @@ EOF
     return 0
 }
 
-_write_fields_core() {
+write_fields() {
     target="$1"
-    keep_blocked_fields "$target"
     _fp_dex merge-fp "$target" && return 0
     [ -n "$AWK" ] || { log "no awk available"; return 1; }
     canonicalize_config "$target"
@@ -432,117 +403,13 @@ _write_fields_core() {
     return 0
 }
 
-# TOPG: fields the user blocked in the Device tab (config key "COPG-VD-Blocked") are never written by an
-# automatic update (Check/Update, boot, TEE fingerprint update). A manual fetch ignores the list.
-blocked_fields() {   # <config> -> one blocked key per line
-    tr -d '\n' < "$1" 2>/dev/null \
-      | grep -o '"COPG-VD-Blocked"[[:space:]]*:[[:space:]]*\[[^]]*\]' \
-      | grep -o '"[A-Z_]*"' | sed 's/"//g'
-}
-is_blocked() {       # <config> <key>
-    blocked_fields "$1" | grep -qx "$2"
-}
-# Blocked fields keep the value the user set (never written by an automatic update).
-# Fields switched off with Skip (absent or empty in the config) are not re-added: the update writes exactly
-# what it always wrote, then the keys that were Skip beforehand are removed again (compute_skipped / drop_keys).
-# Diagnostic switch: touch /data/adb/COPG-VD/.rewrite-skipped to keep Skip fields rewritten again.
-has_value() {   # <config> <key> -> rc 0 if the key carries a non-empty string or a number
-    grep -qE "\"$2\"[[:space:]]*:[[:space:]]*(\"[^\"]+\"|[0-9]+)" "$1" 2>/dev/null
-}
-keep_blocked_fields() {
-    [ "$PROTECT_BLOCKED" = 1 ] || return 0
-    _blk=" $(blocked_fields "$1" | tr '\n' ' ') "
-    for _k in $FIELDS; do
-        case "$_blk" in *" $_k "*) unset "COPG_V_$_k" ;; esac
-    done
-}
-compute_skipped() {   # <config> -> keys of FIELDS that carry no value in the config (and are not blocked)
-    [ -f /data/adb/COPG-VD/.rewrite-skipped ] && return 0
-    _blk=" $(blocked_fields "$1" | tr '\n' ' ') "
-    for _k in $FIELDS; do
-        case "$_blk" in *" $_k "*) continue ;; esac
-        has_value "$1" "$_k" || printf '%s\n' "$_k"
-    done
-}
-# Safety net: whatever writes the config during an automatic update, a blocked field that changed is put back.
-snapshot_blocked() {   # <config> -> KEY=value lines for blocked keys that have a value
-    for _k in $(blocked_fields "$1"); do
-        _v=$(json_get "$1" "$_k")
-        [ -n "$_v" ] && printf '%s=%s\n' "$_k" "$_v"
-    done
-}
-restore_blocked() {    # <config> <snapshot>
-    [ -n "$2" ] || return 0
-    printf '%s\n' "$2" | while IFS= read -r _l; do
-        [ -n "$_l" ] || continue
-        _k=${_l%%=*}; _v=${_l#*=}
-        _cur=$(json_get "$1" "$_k")
-        [ "$_cur" = "$_v" ] && continue
-        _e=$(printf '%s' "$_v" | sed 's/[\\&|]/\\&/g')
-        if [ -n "$_cur" ]; then
-            sed "/\"$MODULE_ID\"[[:space:]]*:[[:space:]]*{/,/}/ s|\(\"$_k\"[[:space:]]*:[[:space:]]*\"\)[^\"]*\"|\1$_e\"|" "$1" > "$1.blk" &&
-                [ -s "$1.blk" ] && mv -f "$1.blk" "$1"
-        else
-            sed "/\"$MODULE_ID\"[[:space:]]*:[[:space:]]*{[[:space:]]*\$/a\\
-    \"$_k\": \"$_e\"," "$1" > "$1.blk" &&
-                [ -s "$1.blk" ] && mv -f "$1.blk" "$1"
-        fi
-        rm -f "$1.blk"
-        log "  blocked field $_k restored to '$_v' (an update had changed it)"
-    done
-    chmod 0644 "$1" 2>/dev/null
-    chcon u:object_r:system_file:s0 "$1" 2>/dev/null
-}
-
-# TOPG: the bundled org.json dex writes "/" as "\/" in every string (including blocked values), and the
-# shell/native readers take the raw text, so a fingerprint like google\/x\/y reaches resetprop with backslashes.
-# Put plain "/" back (always valid JSON). The file is rewritten in place (same inode), like the WebUI Save.
-unescape_slashes() {   # <config>
-    [ -f "$1" ] || return 0
-    grep -q '\\/' "$1" 2>/dev/null || return 0
-    sed 's|\\/|/|g' "$1" > "$1.u" 2>/dev/null && [ -s "$1.u" ] && cat "$1.u" > "$1"
-    rm -f "$1.u"
-    chmod 0644 "$1" 2>/dev/null
-    chcon u:object_r:system_file:s0 "$1" 2>/dev/null
-    return 0
-}
-
-write_fields() {
-    target="$1"
-    _snap=""; _skip=""
-    unescape_slashes "$target"
-    if [ "$PROTECT_BLOCKED" = 1 ]; then
-        _snap=$(snapshot_blocked "$target")
-        _skip=$(compute_skipped "$target" | tr '\n' ' ')
-    fi
-    _write_fields_core "$target"; _rc=$?
-    if [ "$_rc" -eq 0 ] && [ "$PROTECT_BLOCKED" = 1 ]; then
-        [ -n "$_skip" ] && drop_keys "$target" "$_skip" && log "  Skip fields kept off: $_skip"
-        restore_blocked "$target" "$_snap"
-    fi
-    [ "$_rc" -eq 0 ] && unescape_slashes "$target"
-    return "$_rc"
-}
-
 drop_version_fields() {
     target="$1"
-    _keys=""
-    for _k in $VERSION_FIELDS; do is_blocked "$target" "$_k" || _keys="$_keys $_k"; done
-    [ -n "$_keys" ] || return 0
-    drop_keys "$target" "$_keys"
-}
-
-drop_keys() {
-    target="$1"
-    _keys="$2"
-    # TOPG: awk first (one fast pass, no app_process start); the dex stays as the fallback when awk is missing.
-    if [ -z "$AWK" ]; then
-        # shellcheck disable=SC2086
-        _fp_dex drop-ver "$target" $_keys && return 0
-        return 1
-    fi
+    # shellcheck disable=SC2086
+    _fp_dex drop-ver "$target" $VERSION_FIELDS && return 0
+    [ -n "$AWK" ] || return 1
     canonicalize_config "$target"
-    $AWK -v id="$MODULE_ID" -v keys="$_keys" '
+    $AWK -v id="$MODULE_ID" -v keys="$VERSION_FIELDS" '
         function depth_of(s,   i, ch, d, instr, esc) {
             d = 0; instr = 0; esc = 0
             for (i = 1; i <= length(s); i++) {
@@ -564,9 +431,6 @@ drop_keys() {
     ' "$target" > "$TMP_FILE.new" || return 1
     [ -s "$TMP_FILE.new" ] || return 1
     grep -q "\"$MODULE_ID\"[[:space:]]*:[[:space:]]*{" "$TMP_FILE.new" || return 1
-    # never leave a trailing comma before a closing brace (a dropped last key would do that)
-    $AWK 'prev ~ /,[ \t]*$/ && $0 ~ /^[ \t]*}/ { bad = 1 } { prev = $0 } END { exit bad }' "$TMP_FILE.new" ||
-        { rm -f "$TMP_FILE.new"; return 1; }
     cp -f "$target" "$target.bak" 2>/dev/null
     mv -f "$TMP_FILE.new" "$target" || return 1
     chmod 0644 "$target" 2>/dev/null
@@ -575,20 +439,18 @@ drop_keys() {
 }
 
 migrate_version() {
-    rom_sdk=$(rom_prop ro.build.version.sdk)
-    rom_cod=$(rom_prop ro.build.version.codename)
     mexeu=1
-    for target in $CONFIG_PATHS; do
+    [ "$(vp_choice)" = never ] || return $mexeu   # the user asked for them
+    for target in $WRITE_PATHS; do
         [ -f "$target" ] || continue
         achadas=""
         for field in $VERSION_FIELDS; do
-            is_blocked "$target" "$field" && continue
             value=$(json_get "$target" "$field")
             [ -n "$value" ] && achadas="$achadas $field=$value"
         done
         [ -n "$achadas" ] || continue
         if drop_version_fields "$target"; then
-            log "removed from $target:$achadas (ROM is SDK $rom_sdk, codename $rom_cod) - backup at $target.bak"
+            log "removed from $target:$achadas (ROM is SDK $R_SDK, codename $R_COD) - backup at $target.bak"
             mexeu=0
         else
             log "could not clean $target - left untouched"
@@ -603,94 +465,98 @@ say_info() { log "  [info] $*"; }
 say_warn() { log "  [warn] $*"; A_WARN=$((A_WARN + 1)); }
 say_red()  { log "  [RED]  $*"; A_RED=$((A_RED + 1)); }
 
-check_shape() {
-    conf="$1"
-    normalize_if_minified "$conf"
-    opens=$(tr -cd '{' < "$conf" | wc -c); closes=$(tr -cd '}' < "$conf" | wc -c)
-    quotes=$(tr -cd '"' < "$conf" | wc -c)
-    if [ "$opens" != "$closes" ]; then
-        say_red "braces do not balance ($opens '{' vs $closes '}') - the module will not spoof at all"
-        return
-    fi
-    if [ $((quotes % 2)) -ne 0 ]; then
-        say_red "odd number of quotes ($quotes) - the module will not spoof at all"
-        return
-    fi
-    bad=$($AWK '
-        { line[NR] = $0 }
-        END {
-            inarr = 0
-            for (i = 1; i <= NR; i++) {
-                l = line[i]
-                if (l ~ /^[ \t]*$/) continue
-                if (inarr) {
-                    if (l ~ /^[ \t]*"[^"]*"[ \t]*,?[ \t]*$/) continue
-                    if (l ~ /^[ \t]*][ \t]*,?[ \t]*$/) { inarr = 0; continue }
-                    print i ": " l
-                    continue
-                }
-                if (l ~ /^[ \t]*[{}][ \t]*,?[ \t]*$/) continue
-                if (l ~ /^[ \t]*"[^"]*"[ \t]*:[ \t]*\{[ \t]*$/) continue
-                if (l ~ /^[ \t]*"[^"]*"[ \t]*:[ \t]*\[.*][ \t]*,?[ \t]*$/) continue
-                if (l ~ /^[ \t]*"[^"]*"[ \t]*:[ \t]*\[[ \t]*$/) { inarr = 1; continue }
-                if (l !~ /^[ \t]*"[^"]*"[ \t]*:[ \t]*("[^"]*"|true|false|[0-9]+)[ \t]*,?[ \t]*$/) {
-                    print i ": " l
-                    continue
-                }
-                prox = ""
-                for (j = i + 1; j <= NR; j++) if (line[j] !~ /^[ \t]*$/) { prox = line[j]; break }
-                fecha = (prox ~ /^[ \t]*}/)
-                virgula = (l ~ /,[ \t]*$/)
-                if (!virgula && !fecha) print i ": missing comma -> " l
-                if (virgula && fecha) print i ": comma before the closing brace -> " l
+# Strict JSON check. Prints "<line>: <problem>" for the first error, nothing when the file is valid.
+json_error() {
+    $AWK '
+        function fail(msg,   j, ln) {
+            ln = 1
+            for (j = 1; j < p && j <= n; j++) if (substr(s, j, 1) == "\n") ln++
+            print ln ": " msg
+            return 0
+        }
+        function skip() { while (p <= n && substr(s, p, 1) ~ /[ \t\r\n]/) p++ }
+        function str(   c) {
+            for (p++; p <= n; p++) {
+                c = substr(s, p, 1)
+                if (c == "\\") p++
+                else if (c == "\"") { p++; return 1 }
+                else if (c == "\n") break
             }
-        }' "$conf" | head -n 3)
-    [ -n "$bad" ] && { say_red "lines the module cannot read:"; log "         $bad"; return; }
-    say_ok "file shape is what the module expects"
+            return fail("text without a closing quote")
+        }
+        function value(   c, r) {
+            skip(); c = substr(s, p, 1)
+            if (c == "\"") return str()
+            if (c == "{") return group("}")
+            if (c == "[") return group("]")
+            r = substr(s, p, 40)
+            if (match(r, /^(true|false|null|-?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?)/)) { p += RLENGTH; return 1 }
+            return fail(p > n ? "the file ends too early" : "a value is missing or not quoted")
+        }
+        function group(end,   c) {
+            p++; skip()
+            if (substr(s, p, 1) == end) { p++; return 1 }
+            while (1) {
+                if (end == "}") {
+                    skip()
+                    if (substr(s, p, 1) != "\"") return fail("expected a quoted name")
+                    if (!str()) return 0
+                    skip()
+                    if (substr(s, p, 1) != ":") return fail("missing : after a name")
+                    p++
+                }
+                if (!value()) return 0
+                skip(); c = substr(s, p, 1)
+                if (c == end) { p++; return 1 }
+                if (c != ",") return fail(p > n ? "the file ends too early" : "missing comma")
+                p++; skip()
+                if (substr(s, p, 1) == end) return fail("comma before the closing " end)
+            }
+        }
+        { s = s $0 "\n" }
+        END {
+            n = length(s); p = 1; skip()
+            if (substr(s, p, 1) != "{") { fail("the file does not start with {"); exit }
+            if (value()) { skip(); if (p <= n) fail("text after the end of the configuration") }
+        }' "$1"
+}
+
+check_shape() {
+    normalize_if_minified "$1"
+    bad=$(json_error "$1")
+    [ -z "$bad" ] && { say_ok "the file is valid JSON"; return; }
+    say_red "invalid JSON, the module will not spoof at all. Line $bad"
+    log "         $(sed -n "${bad%%:*}p" "$1" | cut -c1-120)"
 }
 
 check_version() {
-    conf="$1"
-    rom_sdk=$(rom_prop ro.build.version.sdk)
-    rom_rel=$(rom_prop ro.build.version.release)
-    rom_cod=$(rom_prop ro.build.version.codename)
-    policy=$(spoof_version_policy)
-    if [ -z "$rom_sdk" ]; then
-        say_warn "could not read $ROM_PROP - cannot tell what this ROM really is"
+    vp_load_config "$1"
+    choice=$(vp_choice)
+    if [ -z "$R_SDK" ]; then
+        say_warn "could not read $VP_PROP - cannot tell what this ROM really is"
         return
     fi
-    log "  ROM (from $ROM_PROP): Android $rom_rel, SDK $rom_sdk, codename $rom_cod | semaphore: $policy"
-
-    presentes=""
-    for field in $VERSION_FIELDS; do
-        value=$(json_get "$conf" "$field")
-        [ -n "$value" ] && presentes="$presentes $field=$value"
-    done
-    if [ -z "$presentes" ]; then
+    log "  ROM (from $VP_PROP): Android $R_REL, SDK $R_SDK, codename $R_COD | version policy: $choice"
+    asked="${C_REL:+ ANDROID_VERSION=$C_REL}${C_SDK:+ SDK_INT=$C_SDK}${C_FULL:+ SDK_FULL=$C_FULL}${C_COD:+ CODENAME=$C_COD}"
+    if [ -z "$asked" ]; then
         say_ok "version group absent from the config - the ROM's own version is used"
         return
     fi
-
-    aplicados=$(effective_version_fields "$conf")
-    sdk=$(json_get "$conf" SDK_INT)
-    case "$sdk" in ''|*[!0-9]*) sdk="" ;; esac
-    if [ -n "$sdk" ] && [ "$sdk" -gt "$rom_sdk" ]; then
-        if echo "$aplicados" | grep -q "^SDK_INT "; then
-            say_red "config asks for SDK $sdk on a framework that is SDK $rom_sdk, and the semaphore is letting it through - unsafe, remove it"
-        else
-            say_warn "config carries SDK $sdk (> ROM $rom_sdk) but the semaphore blocks it - dead weight, safe to delete"
-        fi
+    if [ -e "$VP_TRIPPED" ]; then
+        say_warn "the last start with a changed Android version failed, so it is off until the policy is chosen again"
+        return
     fi
-    cod=$(json_get "$conf" CODENAME)
-    if [ -n "$cod" ] && [ "$cod" != "$rom_cod" ]; then
-        if echo "$aplicados" | grep -q "^CODENAME "; then
-            say_red "config asks for codename '$cod' while the ROM is '$rom_cod' and the semaphore is letting it through"
-        else
-            say_warn "config carries codename '$cod' (ROM is '$rom_cod') but the semaphore blocks it"
-        fi
-    fi
-    [ -n "$aplicados" ] && log "         applied by the semaphore:$(echo "$aplicados" | tr '\n' ' ')"
-    return 0
+    vp_resolve "$choice" "$C_REL" "$C_SDK" "$C_FULL" "$C_COD"
+    case "$V_WHY" in
+        off)      say_info "the config carries$asked, not used: the version policy is never" ;;
+        same)     say_ok "the version asked for is the ROM's own" ;;
+        above)    say_warn "the config asks for$asked, newer than this ROM: not applied" ;;
+        mismatch) say_warn "the config asks for$asked, and these do not belong to the same Android version: none is applied" ;;
+        *)  [ "$V_WHY" = kept ] && say_warn "the SDK asked for is above the ROM's and stays at $R_SDK"
+            shown="Android ${V_REL:-$R_REL}, SDK ${V_SDK:-$R_SDK}, codename ${V_COD:-$R_COD}"
+            if [ "$choice" = force ]; then say_warn "apps are shown $shown, exactly as asked: values that disagree can be noticed and can crash apps"
+            else say_ok "apps are shown $shown"; fi ;;
+    esac
 }
 
 check_fingerprint() {
@@ -712,11 +578,9 @@ check_fingerprint() {
             say_red "FINGERPRINT says $key='$dentro' but the config says '$fora' - one of them was edited alone"
     done
 
-    aplicados=$(effective_version_fields "$conf")
-    cod=$(echo "$aplicados" | grep "^CODENAME " | cut -d" " -f2-)
-    [ -n "$cod" ] || cod=$(rom_prop ro.build.version.codename)
-    rel=$(echo "$aplicados" | grep "^ANDROID_VERSION " | cut -d" " -f2-)
-    [ -n "$rel" ] || rel=$(rom_prop ro.build.version.release)
+    vp_load_config "$conf"
+    vp_resolve "$(vp_choice)" "$C_REL" "$C_SDK" "$C_FULL" "$C_COD"
+    cod=${V_COD:-$R_COD}; rel=${V_REL:-$R_REL}
     efetivo=$(release_or_codename "$cod" "$rel")
     if [ -n "$efetivo" ] && [ "$fp_relcod" != "$efetivo" ]; then
         say_info "FINGERPRINT carries ':$fp_relcod/' and this device reports '$efetivo'. Deliberate: that segment is release_or_codename (a preview build shows a word, a release a number) - kept as-is on purpose"
@@ -774,7 +638,7 @@ check_delete() {
     log "  COPG-VD-Delete removes:$(echo "$dlist" | tr '\n' ' ')"
     for d in $dlist; do
         case " $VERSION_FIELDS " in
-            *" $d "*) say_warn "'$d' is a version field - delete never touches the version group (that is the semaphore's job), so this entry does nothing" ; continue ;;
+            *" $d "*) say_warn "'$d' is a version field - delete never touches the version group (that is the version policy's job), so this entry does nothing" ; continue ;;
         esac
         case " FINGERPRINT $IDENTITY " in
             *" $d "*) say_red "deletes '$d', an identity field - identity fields should be set, not deleted" ; continue ;;
@@ -788,8 +652,12 @@ check_applied() {
     conf="$1"
     fp_conf=$(json_get "$conf" FINGERPRINT)
     fp_live=$(getprop ro.build.fingerprint 2>/dev/null)
+    # only the global scope puts the identity into the device-wide props
+    _scope=$(tr -d '\n' < "$conf" 2>/dev/null | grep -o '"scope_mode"[[:space:]]*:[[:space:]]*"[^"]*"' | head -n 1 | sed 's/.*:[[:space:]]*"//; s/"$//')
     if [ "$(cfg_setting resetprop)" = false ]; then
         say_warn "resetprop is off - the props keep the ROM's values (the zygisk side still spoofs)"
+    elif [ "${_scope:-playstore}" != global ]; then
+        say_ok "scope ${_scope:-playstore}: each app in scope gets the identity directly, the device props keep the ROM's"
     elif [ -n "$fp_conf" ] && [ "$fp_conf" != "$fp_live" ]; then
         say_warn "the config asks for a fingerprint the props do not show yet - reboot, or resetprop failed"
     else
@@ -821,7 +689,7 @@ analyze() {
 
 existing_targets() {
     found=""
-    for path in $CONFIG_PATHS; do
+    for path in $WRITE_PATHS; do
         [ -f "$path" ] && found="$found $path"
     done
     echo "$found"
@@ -871,7 +739,7 @@ export_values() {
         [ -n "$value" ] && sane_value "$field" "$value" || value=""
         eval "export COPG_V_$field=\"\$value\""
     done
-    COPG_V_SOURCE=$(json_get "$TMP_FILE" "Strings extracted from")
+    COPG_V_SOURCE=$(json_top "$TMP_FILE" "Strings extracted from")
     case "$COPG_V_SOURCE" in
         https://*) : ;;
         *) COPG_V_SOURCE="" ;;
@@ -880,7 +748,6 @@ export_values() {
 }
 
 apply() {
-    PROTECT_BLOCKED=1
     export_values
     written=""
     for target in $TARGETS; do
@@ -900,29 +767,19 @@ apply() {
             log "props re-applied" || log "could not re-apply props"
     fi
 
-    kill_packages "$KILL_PACKAGES"
-    restart_unstable_later
-    log "attestation processes killed: $KILL_PACKAGES"
-    log "reboot to apply the new build to android.os.Build"
-    return 0
-}
-
-# Stop the Play processes the way the WebUI does after a Save. pidof only (pgrep -f walks every cmdline in
-# /proc and was the slow part on a phone) and each lookup is capped at ~3s so a wedged process cannot stall.
-kill_packages() {
-    for package in $1; do
+    for package in $KILL_PACKAGES; do
+        # a process wedged in D-state makes pidof (/proc scan) hang forever and ignore signals;
+        # run it detached and give up after ~8s so a boot refresh never hangs on a wedged process
         _kpf="$TMP_FILE.kp.$package"; rm -f "$_kpf" "$_kpf.t" 2>/dev/null
         ( pidof "$package" > "$_kpf.t" 2>/dev/null; mv -f "$_kpf.t" "$_kpf" 2>/dev/null ) & _kpp=$!
-        _kpw=0; while [ ! -f "$_kpf" ] && kill -0 "$_kpp" 2>/dev/null; do sleep 0.2; _kpw=$((_kpw + 1)); [ "$_kpw" -ge 15 ] && break; done
-        if [ ! -f "$_kpf" ]; then kill -9 "$_kpp" 2>/dev/null; rm -f "$_kpf.t"; topg_log fingerprint "pidof $package timed out (wedged /proc), skipped" 2>/dev/null; continue; fi
+        _kpw=0; while [ ! -f "$_kpf" ] && kill -0 "$_kpp" 2>/dev/null; do sleep 0.2; _kpw=$((_kpw + 1)); [ "$_kpw" -ge 40 ] && break; done
+        if [ ! -f "$_kpf" ]; then kill -9 "$_kpp" 2>/dev/null; rm -f "$_kpf.t"; log "pidof $package timed out (wedged /proc), skipped"; continue; fi
         pid=$(cat "$_kpf" 2>/dev/null); rm -f "$_kpf"
         [ -n "$pid" ] && kill -9 $pid 2>/dev/null
     done
-}
-
-# The second gms.unstable stop (Restart Play services) runs detached: it must not keep the caller waiting.
-restart_unstable_later() {
-    ( sleep 3; kill_packages "com.google.android.gms.unstable" ) >/dev/null 2>&1 &
+    log "attestation processes killed: $KILL_PACKAGES"
+    log "reboot to apply the new build to android.os.Build"
+    return 0
 }
 
 wait_for_boot() {
@@ -943,206 +800,53 @@ mark_ran_this_boot() {
     chmod 0600 "$STATE_FILE" 2>/dev/null
 }
 
-# --- TOPG: non-Tegu devices are resolved straight from the build.prop index ---------------------------
-# The upstream flow first downloads the bundled Tegu example and only then falls back to the device
-# index. A device other than tegu (e.g. bluejay) must never depend on the Tegu feed: resolve its
-# profile directly, channel auto-detected, index and profile signature-checked like every other feed.
-extract_latest_from_index() {
-    index_field "$1" "$2" "$3" latest
-}
-
-latest_prop() {
-    device="$1"
-    channel="$2"
-
-    DOWNLOADER=$(find_downloader) || return 1
-    idx_tmp="$TMP_FILE.idx"
-    _url="$FETCH_BASE_URL/index.json"
-
-    download_to "$_url" "$idx_tmp" || {
-        log "could not download index.json" >&2
-        return 1
-    }
-    require_sig "$idx_tmp" "$_url" >&2 || { rm -f "$idx_tmp"; log "index.json signature check failed" >&2; return 1; }
-
-    file=$(extract_latest_from_index "$idx_tmp" "$device" "$channel")
-    rm -f "$idx_tmp"
-
-    if [ -z "$file" ]; then
-        log "no $device profile found for channel '$channel' in index.json" >&2
-        return 1
-    fi
-
-    printf '%s\n' "$file"
-}
-
-detect_channel_from_fingerprint() {
-    conf=""
-    for p in $CONFIG_PATHS; do [ -f "$p" ] && conf="$p" && break; done
-    [ -f "$conf" ] || return 1
-    fp=$(json_get "$conf" FINGERPRINT | tr '[:upper:]' '[:lower:]')
-    preview=$(json_get "$conf" PREVIEW_SDK)
-    case "$fp" in */*/*:*/*/*:*) ;; *) return 1 ;; esac
-    release=${fp#*:}; release=${release%%/*}
-    case "$release" in
-        *canary*|*preview*) echo canary; return ;;
-    esac
-    case "$fp" in
-        *canary*|*preview*) echo canary; return ;;
-        *beta*) echo beta; return ;;
-    esac
-    case "$preview" in ''|0) ;; *) return 1 ;; esac
-    case "$release" in ''|*[!0-9.]*) return 1 ;; esac
-    echo release
-}
-
-update_non_tegu_profile() {
-    device="$1"
-
-    if [ -n "$FORCED_CHANNEL" ] && [ "$FORCED_CHANNEL" != "auto" ]; then
-        channel="$FORCED_CHANNEL"
-        log "channel: $channel (forced by argument)" >&2
-    else
-        channel=$(detect_channel_from_fingerprint) || { log "channel ambiguous; select a profile explicitly" >&2; return 1; }
-        log "channel: $channel (auto-detected)" >&2
-    fi
-
-    relpath="$(latest_prop "$device" "$channel")" || return 1
-    remote_incremental="$(printf '%s' "$relpath" | sed 's/.*_//; s/\.prop$//')"
-
-    local_reference=""
-    for path in $CONFIG_PATHS; do
-        [ -f "$path" ] && local_reference="$path" && break
-    done
-
-    if [ -z "$local_reference" ]; then
-        log "no local config to update" >&2
-        return 1
-    fi
-
-    local_incremental="$(json_get "$local_reference" INCREMENTAL)"
-    local_id="$(json_get "$local_reference" ID)"
-    local_ts="$(json_get "$local_reference" TIMESTAMP)"
-
-    log "local:  $device incremental $local_incremental id $local_id ts $local_ts" >&2
-    log "remote: $device incremental $remote_incremental" >&2
-
-    case "$local_incremental$remote_incremental" in
-        *[!0-9]*|"")
-            log "non-numeric incremental, refusing to guess which build is newer" >&2
-            return 1
-            ;;
-    esac
-
-    # CORRIGÉ : Si le distant est inférieur OU ÉGAL, on arrête.
-    if [ "$remote_incremental" -le "$local_incremental" ]; then
-        log "upstream is not newer than what is installed, nothing applied" >&2
-        return 2  # Code 2 = déjà à jour
-    fi
-
-    # Retourne le chemin pour que le script principal fasse le fetch/apply
-    printf '%s\n' "$relpath"
-    return 0
-}
-
-# Fonction pour appliquer un profil téléchargé
-apply_profile() {
-    relpath="$1"
-
-    if fetch_output=$(sh "$0" fetch "$relpath" --protect-blocked); then
-        fetch_rc=0
-    else
-        fetch_rc=$?
-    fi
-    printf '%s\n' "$fetch_output" | sed '/^status:/d'
-    if [ "$fetch_rc" -ne 0 ]; then
-        log "profile fetch failed rc=$fetch_rc" >&2
-        return 1
-    fi
-    if ! printf '%s\n' "$fetch_output" | grep -qx 'status: fetched'; then
-        log "profile fetch returned no success status" >&2
-        return 1
-    fi
-
-    if [ "$(cfg_setting resetprop)" = false ]; then
-        log "resetprop is disabled, props not re-applied" >&2
-    elif [ -f "$MODDIR/service.sh" ]; then
-        sh "$MODDIR/service.sh" --props-only >/dev/null 2>&1 &&
-            log "props re-applied" || log "could not re-apply props" >&2
-    fi
-
-    kill_packages "$KILL_PACKAGES"
-    restart_unstable_later
-
-    log "attestation processes killed: $KILL_PACKAGES" >&2
-    log "reboot to apply the new build to android.os.Build" >&2
-    return 0
-}
-
-spoofed_device() {
-    device=""
-    for path in $CONFIG_PATHS; do
-        [ -f "$path" ] || continue
-        device="$(json_get "$path" DEVICE)"
-        [ -n "$device" ] && break
-    done
-    printf '%s\n' "$device"
-}
-
 # --- device-aware update --------------------------------------
 # A profile fetched from VictorGabriel7Dev/build.prop (any Pixel other than the
 # bundled example) could never update: the updater only knew the example profile,
 # so compare() returned "skipped-custom-device" and the user was stuck. Resolve the
 # newest .prop for the device the config actually carries, from the build.prop
 # index, and refresh that device instead of forcing the bundled one.
-index_field() {
-    # <index_file> <device> <channel> <field> -> value on stdout; rc 1 if absent
-    # TOPG: one linear pass. Braces are put on their own lines, then the awk walks tokens (no per-character
-    # string building: the old loop was quadratic and took minutes on a phone with a large index.json).
-    $AWK -v dev="$2" -v chan="$3" -v fld="$4" '
-        function tok(x,   v, m) {
-            if (x == "{") {
-                depth++
-                if (pdev) { in_dev = 1; ddepth = depth; pdev = 0; pchan = 0; next_tok = 1; return }
-                if (pchan && in_dev) { in_chan = 1; cdepth = depth; pchan = 0; return }
-                pdev = 0; pchan = 0; return
+index_lookup() {
+    # <index_file> <device> <incremental> -> "<channel> <latest .prop> <latest incremental>" of the channel that
+    # holds that build; rc 1 if no channel does. Split at the quotes, a record is either a whole string or what
+    # lies between two strings: one pass, where reading character by character takes seconds on a phone.
+    $AWK -v dev="$2" -v inc="$3" '
+        BEGIN { RS = "\"" }
+        NR % 2 == 0 { str = $0; next }
+        {
+            if (NR > 1) {
+                if ($0 ~ /^[ \t\r\n]*:/) key[depth] = str
+                else if (depth >= 5 && key[2] == dev && key[3] == "channels") {
+                    if (depth == 5 && key[5] == "latest") latest[key[4]] = str
+                    if (depth == 5 && key[5] == "incremental") newest[key[4]] = str
+                    if (str == inc && (key[depth] == "incremental" || key[5] == "archive")) chan = key[4]
+                }
             }
-            if (x == "}") {
-                if (in_chan && depth == cdepth) in_chan = 0
-                if (in_dev && depth == ddepth) { in_dev = 0; done = 1 }
-                depth--; pdev = 0; pchan = 0; return
-            }
-            if (!in_dev && x ~ ("\"" dev "\"[ \t]*:[ \t]*$")) { pdev = 1; return }
-            if (in_dev && !in_chan && x ~ ("\"" chan "\"[ \t]*:[ \t]*$")) { pchan = 1; return }
-            if (in_chan && !found && match(x, "\"" fld "\"[ \t]*:[ \t]*(\"[^\"]*\"|[0-9A-Za-z._-]+)")) {
-                v = substr(x, RSTART, RLENGTH)
-                sub(/^[^:]*:[ \t]*/, "", v); gsub(/"/, "", v)
-                print v; found = 1
-            }
+            depth += gsub(/[{]/, "{") - gsub(/[}]/, "}")
         }
-        { gsub(/\r/, ""); gsub(/[{}]/, "\n&\n"); n = split($0, P, "\n"); for (i = 1; i <= n && !done && !found; i++) tok(P[i]) }
-        END { exit (found ? 0 : 1) }' "$1"
+        END { if (chan == "") exit 1; print chan, latest[chan], newest[chan] }' "$1"
 }
 
 fetched_device_update() {
     # uses $REFERENCE (set by compare); sets DEV_LATEST/DEV_LINCR/DEV_RINCR on rc 0.
-    # rc: 0 newer available, 1 already newest, 2 not a build.prop device, 3 no network
+    # rc: 0 newer available, 1 already newest, 2 not a build.prop device, 3 no network, 4 build not in the index
     [ -n "$AWK" ] || return 2
     _dev=$(json_get "$REFERENCE" DEVICE); [ -n "$_dev" ] || return 2
     case "$_dev" in *[!A-Za-z0-9_-]*) return 2 ;; esac
-    _src=$(json_get "$REFERENCE" "Strings extracted from")
-    case "$_src" in *_beta_*|*beta/*) _chan=beta ;; *) _chan=release ;; esac
     DOWNLOADER="${DOWNLOADER:-$(find_downloader)}"; [ -n "$DOWNLOADER" ] || return 3
     _idx="$TMP_FILE.idx"
     download_to "$FETCH_BASE_URL/index.json" "$_idx" || { rm -f "$_idx"; return 3; }
     require_sig "$_idx" "$FETCH_BASE_URL/index.json" || { rm -f "$_idx"; return 3; }
-    DEV_LATEST=$(index_field "$_idx" "$_dev" "$_chan" latest)
-    DEV_RINCR=$(index_field "$_idx" "$_dev" "$_chan" incremental)
-    rm -f "$_idx"
-    [ -n "$DEV_LATEST" ] && [ -n "$DEV_RINCR" ] || return 2
-    case "$DEV_LATEST" in */*.prop) : ;; *) return 2 ;; esac
+    grep -q "\"$_dev\":" "$_idx" || { rm -f "$_idx"; return 2; }
+    # Device and incremental identify one build, and the index says which channel it belongs to. The channel is
+    # never guessed: with a build the index does not know, nothing is applied.
     DEV_LINCR=$(json_get "$REFERENCE" INCREMENTAL)
-    case "$DEV_LINCR$DEV_RINCR" in *[!0-9]*|"") return 1 ;; esac
+    case "$DEV_LINCR" in *[!0-9]*|"") rm -f "$_idx"; return 4 ;; esac
+    _hit=$(index_lookup "$_idx" "$_dev" "$DEV_LINCR") || { rm -f "$_idx"; return 4; }
+    rm -f "$_idx"
+    DEV_RINCR=${_hit##* }; DEV_LATEST=${_hit#* }; DEV_LATEST=${DEV_LATEST% *}
+    case "$DEV_LATEST" in */*.prop) : ;; *) return 2 ;; esac
+    case "$DEV_RINCR" in *[!0-9]*|"") return 2 ;; esac
     [ "$DEV_RINCR" -le "$DEV_LINCR" ] && return 1
     return 0
 }
@@ -1151,24 +855,6 @@ MODE="${1:-check}"
 
 case "$MODE" in
     check|apply)
-        SPOOFED_DEVICE="$(spoofed_device)"
-        if [ -n "$SPOOFED_DEVICE" ] && [ "$SPOOFED_DEVICE" != "tegu" ]; then
-            relpath_or_status="$(update_non_tegu_profile "$SPOOFED_DEVICE")"
-            ret=$?
-            if [ "$ret" -eq 2 ]; then
-                log "already on the newest build"
-                echo "status: up-to-date"; exit 0
-            elif [ "$ret" -ne 0 ]; then
-                echo "status: failed"; exit 1
-            fi
-            if [ "$MODE" = "check" ]; then
-                log "update available: $relpath_or_status"
-                echo "status: update-available"; exit 0
-            fi
-            log "update available, fetching..."
-            apply_profile "$relpath_or_status" || { echo "status: failed"; exit 1; }
-            echo "status: applied"; exit 0
-        fi
         fetch_remote || { echo "status: failed"; exit 1; }
         compare
         case $? in
@@ -1179,7 +865,7 @@ case "$MODE" in
                           log "update available for $_dev: $DEV_LINCR -> $DEV_RINCR"
                           echo "status: update-available"; exit 0
                       fi
-                      if sh "$0" fetch "$DEV_LATEST" --protect-blocked >/dev/null 2>&1; then
+                      if sh "$0" fetch "$DEV_LATEST" >/dev/null 2>&1; then
                           [ "$(cfg_setting resetprop)" != false ] && [ -f "$MODDIR/service.sh" ] &&
                               sh "$MODDIR/service.sh" --props-only >/dev/null 2>&1
                           log "refreshed $_dev to the newest build ($DEV_RINCR)"
@@ -1189,6 +875,8 @@ case "$MODE" in
                    1) log "fetched device already on the newest build"
                       echo "status: up-to-date"; exit 0 ;;
                    3) echo "status: failed"; exit 1 ;;
+                   4) log "build ${DEV_LINCR:-unknown} of $_dev is not in the profile index, nothing applied"
+                      echo "status: unknown-build"; exit 0 ;;
                    *) log "this is not an upstream build.prop device, nothing applied"
                       echo "status: skipped-custom-device"; exit 0 ;;
                esac ;;
@@ -1215,32 +903,6 @@ case "$MODE" in
         [ "$(cfg_setting autoupdate)" = false ] && exit 0
         wait_for_boot
         already_ran_this_boot && exit 0
-        SPOOFED_DEVICE="$(spoofed_device)"
-        if [ -n "$SPOOFED_DEVICE" ] && [ "$SPOOFED_DEVICE" != "tegu" ]; then
-            attempt=1
-            while [ "$attempt" -le "$BOOT_RETRY_MAX" ]; do
-                relpath_or_status="$(update_non_tegu_profile "$SPOOFED_DEVICE")"
-                ret=$?
-                success=false
-                if [ "$ret" -eq 2 ]; then
-                    log "already on the newest build"; success=true
-                elif [ "$ret" -eq 0 ] && apply_profile "$relpath_or_status"; then
-                    success=true
-                fi
-                if "$success"; then
-                    mark_ran_this_boot
-                    echo "ok $(date '+%Y-%m-%d %H:%M')" > "$STATUS_FILE" 2>/dev/null
-                    chmod 0600 "$STATUS_FILE" 2>/dev/null
-                    exit 0
-                fi
-                attempt=$((attempt + 1))
-                [ "$attempt" -gt "$BOOT_RETRY_MAX" ] || sleep "$BOOT_RETRY_SLEEP"
-            done
-            log "profile update failed after $BOOT_RETRY_MAX attempts"
-            echo "failed $(date '+%Y-%m-%d %H:%M')" > "$STATUS_FILE" 2>/dev/null
-            chmod 0600 "$STATUS_FILE" 2>/dev/null
-            exit 1
-        fi
         attempt=1
         while [ "$attempt" -le "$BOOT_RETRY_MAX" ]; do
             if fetch_remote; then
@@ -1253,12 +915,14 @@ case "$MODE" in
                     1) log "already on the newest build" ;;
                     2) fetched_device_update
                        case $? in
-                           0) if sh "$0" fetch "$DEV_LATEST" --protect-blocked >/dev/null 2>&1; then
+                           0) if sh "$0" fetch "$DEV_LATEST" >/dev/null 2>&1; then
                                   [ "$(cfg_setting resetprop)" != false ] && [ -f "$MODDIR/service.sh" ] &&
                                       sh "$MODDIR/service.sh" --props-only >/dev/null 2>&1
                                   log "refreshed $_dev to the newest build ($DEV_RINCR)"
                               else log "failed to refresh $_dev"; fi ;;
                            1) log "fetched device already on the newest build" ;;
+                           3) log "profile index unreachable, nothing applied" ;;
+                           4) log "build ${DEV_LINCR:-unknown} of $_dev is not in the profile index, nothing applied" ;;
                            *) log "this is not an upstream build.prop device, nothing applied" ;;
                        esac ;;
                     3) log "no config file to update" ;;
@@ -1335,9 +999,8 @@ case "$MODE" in
         [ -n "$COPG_V_FINGERPRINT" ] && [ -n "$COPG_V_BRAND" ] && [ -n "$COPG_V_MODEL" ] ||
             { echo "status: map-failed"; exit 1; }
         target=""
-        for c in $CONFIG_PATHS; do [ -f "$c" ] && { target="$c"; break; }; done
+        for c in $WRITE_PATHS; do [ -f "$c" ] && { target="$c"; break; }; done
         [ -n "$target" ] || { echo "status: no-config"; exit 1; }
-        case "$3" in --protect-blocked) PROTECT_BLOCKED=1 ;; esac
         FIELDS="$FETCH_FIELDS"
         export COPG_V_SOURCE="github.com/VictorGabriel7Dev/build.prop ($relpath)"
         if write_fields "$target"; then
